@@ -292,11 +292,13 @@ export function ProjectOverviewPage() {
     const driftedCount = bucket?.driftedCount ?? 0;
 
     return (
-      <div className="flex items-center gap-1">
+      <div className="flex items-center gap-1.5">
         {section.status ? (
-          <Badge size="sm" variant="secondary">
-            {section.status}
-          </Badge>
+          <span
+            data-sakuban="status-dot"
+            data-status={section.status}
+            aria-label={section.status}
+          />
         ) : null}
 
         {totalCount > 0 ? (
@@ -306,27 +308,15 @@ export function ProjectOverviewPage() {
               event.stopPropagation();
               openDrawerForSection(section.ref, "threads");
             }}
-            className="inline-flex items-center gap-1 rounded focus:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+            className="inline-flex items-center gap-1 rounded px-1 py-0.5 font-mono text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
             aria-label={gt`Inspect section threads`}
           >
-            {attentionCount > 0 ? (
-              <Badge size="sm" variant="warning">
-                {attentionCount}
-              </Badge>
+            {attentionCount > 0 || driftedCount > 0 ? (
+              <span className="size-1.5 rounded-full bg-warning" />
             ) : activeCount > 0 ? (
-              <Badge size="sm" variant="info">
-                {activeCount}
-              </Badge>
-            ) : (
-              <Badge size="sm" variant="outline">
-                {totalCount}
-              </Badge>
-            )}
-            {driftedCount > 0 ? (
-              <Badge size="sm" variant="warning">
-                <T>Drift</T>
-              </Badge>
+              <span className="size-1.5 rounded-full bg-info" />
             ) : null}
+            <span>{totalCount}</span>
           </button>
         ) : null}
 
