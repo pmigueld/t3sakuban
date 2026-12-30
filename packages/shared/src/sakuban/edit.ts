@@ -11,9 +11,9 @@ import {
 } from "./parse.ts";
 import type { Chapter, Section, SectionMarker, SectionStatus } from "./types.ts";
 
-export const NEW_SECTION_TITLE = "New section";
+const NEW_SECTION_TITLE = "New section";
 
-export class HeadingDepthError extends RangeError {
+class HeadingDepthError extends RangeError {
   constructor() {
     super("Markdown supports six heading levels. Add a sibling instead.");
   }
@@ -146,15 +146,6 @@ export function setSectionStatus(
     chapter,
     section,
     withMarker(chapter.lines[section.headingLine] ?? "", marker),
-  );
-}
-
-export function ensureSectionMarker(chapter: Chapter, section: Section): string {
-  if (section.marker) return chapter.content;
-  return rewriteHeadingLine(
-    chapter,
-    section,
-    withMarker(chapter.lines[section.headingLine] ?? "", newMarker(section)),
   );
 }
 
@@ -417,48 +408,8 @@ function landedAsPlanned(
   return a.length === b.length && a.every((value, i) => value === b[i]);
 }
 
-export function keepsItsSections(before: Chapter, content: string): boolean {
-  const after = parseChapter({ path: before.path, content });
-  const titles = (chapter: Chapter) => chapter.sections.map((section) => section.title).sort();
-  const was = titles(before);
-  const is = titles(after);
-  return was.length === is.length && was.every((title, i) => title === is[i]);
-}
-
 export function newChapterContent(title: string): string {
   return `# ${title.trim() || "Untitled"}\n`;
-}
-
-export function structuralDamage(before: Chapter, after: Chapter, editedId: string): string[] {
-  const index = before.sections.findIndex((s) => s.id === editedId);
-  if (index === -1) return [];
-  const same = (a: Section | undefined, b: Section | undefined) =>
-    Boolean(a && b && a.id === b.id && a.level === b.level);
-  const edited = before.sections[index]!;
-  const namingPlaceholder =
-    !edited.hasMarker &&
-    edited.title === NEW_SECTION_TITLE &&
-    after.sections[index]?.title !== NEW_SECTION_TITLE;
-  const damaged: string[] = [];
-  for (let i = 0; i < index; i++) {
-    if (!same(before.sections[i], after.sections[i])) damaged.push(before.sections[i]!.title);
-  }
-  const following = before.sections.slice(index + 1);
-  const offset = after.sections.length - following.length;
-  following.forEach((section, i) => {
-    const next = after.sections[offset + i];
-    if (same(section, next)) return;
-    const renumberedPlaceholder =
-      namingPlaceholder &&
-      !section.hasMarker &&
-      !next?.hasMarker &&
-      section.title === NEW_SECTION_TITLE &&
-      next?.title === NEW_SECTION_TITLE &&
-      section.level === next.level &&
-      before.lines.length - section.headingLine === after.lines.length - next.headingLine;
-    if (!renumberedPlaceholder) damaged.push(section.title);
-  });
-  return damaged;
 }
 
 export function insertSource(chapter: Chapter, before: Section | null, source: string): string {

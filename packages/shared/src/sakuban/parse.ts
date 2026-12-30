@@ -138,7 +138,7 @@ export function fencedLines(lines: string[], from = 0): boolean[] {
   return skipped;
 }
 
-export function extractLinks(text: string): LinkTarget[] {
+function extractLinks(text: string): LinkTarget[] {
   const lines = text.split("\n");
   const fenced = fencedLines(lines);
   const links: LinkTarget[] = [];
@@ -158,7 +158,7 @@ export function extractLinks(text: string): LinkTarget[] {
   return links;
 }
 
-export function toLinkTarget(
+function toLinkTarget(
   chapter: string | undefined,
   sectionId: string | undefined,
   label: string | undefined,
@@ -183,7 +183,7 @@ export function chapterKeyOf(path: string): string {
   return path.replace(/\.md$/i, "");
 }
 
-export function titleFromPath(path: string): string {
+function titleFromPath(path: string): string {
   const base = chapterKeyOf(path).split("/").pop() ?? path;
   const words = base
     .replace(/^\d+[-_. ]*/, "")

@@ -837,6 +837,24 @@ const make = Effect.gen(function* () {
       });
     }
 
+    const worktreeExists =
+      thread.worktreePath !== null &&
+      (yield* fileSystem.exists(thread.worktreePath).pipe(Effect.orElseSucceed(() => false)));
+    if (!worktreeExists) {
+      const resolvedBranch =
+        thread.branch === null
+          ? null
+          : yield* runGit(workspaceRoot, [
+              "rev-parse",
+              "--verify",
+              "--quiet",
+              `${thread.branch}^{commit}`,
+            ]).pipe(Effect.orElseSucceed(() => null));
+      // Without a checkout to read, every chapter would look deleted, and accepting that would
+      // erase the spec.
+      if (resolvedBranch?.code !== 0) return { threadId: input.threadId, specDir, files: [] };
+    }
+
     const baseCommit = thread.specOrigin?.baseCommit ?? null;
     const baseMap =
       baseCommit !== null
@@ -844,9 +862,6 @@ const make = Effect.gen(function* () {
         : new Map<string, string>();
 
     const proposedMap = new Map<string, string>();
-    const worktreeExists =
-      thread.worktreePath !== null &&
-      (yield* fileSystem.exists(thread.worktreePath).pipe(Effect.orElseSucceed(() => false)));
     if (worktreeExists && thread.worktreePath !== null) {
       const worktreeFiles = yield* collectSpecFiles(path.resolve(thread.worktreePath, specDir));
       for (const file of worktreeFiles) proposedMap.set(file.path, file.content);

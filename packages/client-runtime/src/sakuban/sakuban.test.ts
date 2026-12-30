@@ -349,6 +349,64 @@ describe("indexThreadsBySection & buildProjectOverviewModel", () => {
       },
     ]);
   });
+
+  it("excludes settled and snoozed threads from needsAttention and working", () => {
+    const workspace = makeSampleWorkspace();
+    const settledWithApproval = makeThread({
+      id: ThreadId.make("t-settled-approval"),
+      settledAt: "2026-01-01T00:10:00.000Z",
+      hasPendingApprovals: true,
+      specOrigin: {
+        sectionRef: "01-auth#login",
+        scope: "slice",
+        revision: "rev-1",
+      },
+    });
+    const snoozedWithPlan = makeThread({
+      id: ThreadId.make("t-snoozed-plan"),
+      snoozedUntil: "2026-01-02T00:00:00.000Z",
+      snoozedAt: "2026-01-01T00:00:00.000Z",
+      hasActionableProposedPlan: true,
+      specOrigin: {
+        sectionRef: "01-auth#login",
+        scope: "slice",
+        revision: "rev-1",
+      },
+    });
+    const snoozedWorking = makeThread({
+      id: ThreadId.make("t-snoozed-working"),
+      snoozedUntil: "2026-01-02T00:00:00.000Z",
+      snoozedAt: "2026-01-01T00:00:00.000Z",
+      runtime: {
+        status: "running",
+        activeRunId: null,
+        providerInstanceId: "codex" as ProviderInstanceId,
+        providerName: null,
+        lastError: null,
+        updatedAt: "2026-01-01T00:05:00.000Z",
+      },
+      specOrigin: {
+        sectionRef: "01-auth#login",
+        scope: "slice",
+        revision: "rev-1",
+      },
+    });
+
+    const bySection = indexThreadsBySection([settledWithApproval], workspace);
+    const loginBucket = bySection.get("01-auth#login")!;
+    expect(loginBucket.needsAttention).toEqual([]);
+    expect(loginBucket.working).toEqual([]);
+
+    const overview = buildProjectOverviewModel({
+      projectId: PROJECT_A,
+      environmentId: ENV_LOCAL,
+      threads: [settledWithApproval, snoozedWithPlan, snoozedWorking],
+      workspace,
+      now: "2026-01-01T12:00:00.000Z",
+    });
+    expect(overview.needsAttention).toEqual([]);
+    expect(overview.working).toEqual([]);
+  });
 });
 
 describe("conflict-safe spec undo stack", () => {

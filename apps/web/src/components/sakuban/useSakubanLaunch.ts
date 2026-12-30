@@ -9,12 +9,17 @@ import {
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import type { ProviderInteractionMode, RuntimeMode } from "@t3tools/contracts/providerPolicy";
 import type { SakubanPrepareLaunchResult, SakubanRunScope } from "@t3tools/contracts/sakuban";
+import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
+import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import { part, plural, useGT } from "gt-react";
 import { useState } from "react";
 
 import { toastManager } from "~/components/ui/toast";
 import { randomUUID } from "~/lib/utils";
+import { appAtomRegistry } from "~/rpc/atomRegistry";
+import { readProject } from "~/state/entities";
 import { sakubanEnvironment } from "~/state/sakuban";
+import { environmentServerConfigsAtom } from "~/state/server";
 import { useAtomCommand } from "~/state/use-atom-command";
 
 export interface UseSakubanLaunchInput {
@@ -60,6 +65,10 @@ export function useSakubanLaunch(input: UseSakubanLaunchInput) {
 
     if (preparedResult._tag === "Failure") {
       setLaunching(false);
+      toastManager.add({
+        title: gt`Failed to start spec run`,
+        type: "error",
+      });
       return { createdThreadIds: [], failedCount: request.models.length, prepared: null };
     }
 
@@ -84,7 +93,13 @@ export function useSakubanLaunch(input: UseSakubanLaunchInput) {
     };
 
     const title = prepared.sectionTitle || prepared.sectionRef;
-    const runtimeMode = request.runtimeMode ?? "full-access";
+    const settings =
+      appAtomRegistry.get(environmentServerConfigsAtom).get(environmentId)?.settings ??
+      DEFAULT_SERVER_SETTINGS;
+    const project = readProject({ environmentId, projectId });
+    const runtimeMode =
+      request.runtimeMode ??
+      resolveProjectSettings(settings, projectId, project).settings.defaultRuntimeMode;
     const interactionMode = request.interactionMode ?? "default";
 
     const settled = await Promise.all(

@@ -104,7 +104,6 @@ interface LinkIndex {
   keyByAlias: Map<string, string>[];
   chapters: Map<string, ChapterNames>;
   sectionsById: Map<string, Named[]>;
-  outbound: WeakMap<Section, readonly string[]>;
 }
 
 const namesByChapter = new WeakMap<Chapter, ChapterNames>();
@@ -167,7 +166,6 @@ function buildLinkIndex(chapters: Chapter[], names: ChapterNames[]): LinkIndex {
     keyByAlias,
     chapters: byKey,
     sectionsById,
-    outbound: new WeakMap(),
   };
 }
 
@@ -224,7 +222,7 @@ function chapterAliases(key: string): string[] {
   return chapterNames(key).map((s) => s.toLowerCase());
 }
 
-export function resolveChapterKey(keys: readonly string[], name: string): string | null {
+function resolveChapterKey(keys: readonly string[], name: string): string | null {
   const wanted = name.trim().replace(/\.md$/i, "").toLowerCase();
   if (!wanted) return null;
   for (let rank = 0; rank < 3; rank++) {
@@ -235,7 +233,7 @@ export function resolveChapterKey(keys: readonly string[], name: string): string
   return null;
 }
 
-export function resolveChapter(ws: SpecWorkspace, name: string): Chapter | null {
+function resolveChapter(ws: SpecWorkspace, name: string): Chapter | null {
   const wanted = name.trim().replace(/\.md$/i, "").toLowerCase();
   if (!wanted) return null;
   for (const aliases of linkIndexOf(ws).keyByAlias) {
@@ -346,52 +344,4 @@ export function getLineage(ws: SpecWorkspace, section: Section): LineageStep[] {
     return steps;
   };
   return walk(section);
-}
-
-function outboundRefs(ws: SpecWorkspace, index: LinkIndex, section: Section): readonly string[] {
-  const known = index.outbound.get(section);
-  if (known) return known;
-  const refs: string[] = [];
-  for (const link of section.links) {
-    const resolved = resolveLink(ws, section.chapterKey, link);
-    if (resolved.kind === "section" && resolved.ref !== section.ref) refs.push(resolved.ref);
-  }
-  index.outbound.set(section, refs);
-  return refs;
-}
-
-export function computeBacklinks(ws: SpecWorkspace): Map<string, string[]> {
-  const index = linkIndexOf(ws);
-  const linkers = new Map<string, Set<string>>();
-  for (const section of ws.sections) {
-    for (const ref of outboundRefs(ws, index, section)) {
-      const set = linkers.get(ref);
-      if (set) set.add(section.ref);
-      else linkers.set(ref, new Set([section.ref]));
-    }
-  }
-  return new Map([...linkers].map(([ref, set]) => [ref, [...set]]));
-}
-
-export type NavDirection = "prev" | "next" | "parent" | "child";
-
-export function navigate(
-  ws: SpecWorkspace,
-  fromRef: string | null,
-  direction: NavDirection,
-): string | null {
-  if (ws.sections.length === 0) return null;
-  const current = getSection(ws, fromRef);
-  if (!current) return ws.sections[0]?.ref ?? null;
-  const index = ws.sections.indexOf(current);
-  switch (direction) {
-    case "prev":
-      return index > 0 ? (ws.sections[index - 1]?.ref ?? null) : null;
-    case "next":
-      return index < ws.sections.length - 1 ? (ws.sections[index + 1]?.ref ?? null) : null;
-    case "parent":
-      return current.parentId ? `${current.chapterKey}#${current.parentId}` : null;
-    case "child":
-      return current.childIds.length > 0 ? `${current.chapterKey}#${current.childIds[0]}` : null;
-  }
 }

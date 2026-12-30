@@ -1,6 +1,7 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, expect, it } from "@effect/vitest";
-import { ProjectId } from "@t3tools/contracts/baseSchemas";
+import { ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationV2ThreadShell } from "@t3tools/contracts/orchestrationV2";
 import type { Project } from "@t3tools/contracts/project";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
@@ -48,7 +49,11 @@ const createTempGitRepo = Effect.fn("SakubanService.test.createTempGitRepo")(fun
   return dir;
 });
 
-function makeSakubanLayer(projectId: ProjectId, workspaceRoot: string) {
+function makeSakubanLayer(
+  projectId: ProjectId,
+  workspaceRoot: string,
+  thread: Partial<OrchestrationV2ThreadShell> | null = null,
+) {
   const project = {
     id: projectId,
     title: "Test Project",
@@ -61,7 +66,7 @@ function makeSakubanLayer(projectId: ProjectId, workspaceRoot: string) {
   } as unknown as ProjectService.ProjectService["Service"]);
 
   const threadLayer = Layer.succeed(ThreadManagementService.ThreadManagementService, {
-    getThreadShell: () => Effect.succeed(null),
+    getThreadShell: () => Effect.succeed(thread as OrchestrationV2ThreadShell | null),
   } as unknown as ThreadManagementService.ThreadManagementService["Service"]);
 
   return SakubanService.layer.pipe(Layer.provide(projectLayer), Layer.provide(threadLayer));
@@ -263,6 +268,56 @@ describe("SakubanService", () => {
 
       const status = yield* runGit(repo, ["status", "--porcelain"]);
       expect(status).toContain("?? untracked-code.ts");
+    }).pipe(Effect.provide(BaseTestLayer)),
+  );
+
+  it.effect("getThreadProposals reports no edits while a thread has no checkout to read", () =>
+    Effect.gen(function* () {
+      const repo = yield* createTempGitRepo();
+      const projectId = ProjectId.make("proj-proposals-no-checkout");
+      const threadId = ThreadId.make("thread-no-checkout");
+
+      const baseCommit = yield* Effect.gen(function* () {
+        const sakuban = yield* SakubanService.SakubanService;
+        yield* sakuban.writeChapter({
+          projectId,
+          path: "01-core.md",
+          content: '# Core\n\n## Engine <!-- section:id="engine" -->\n\nKeep me.\n',
+          baseHash: null,
+        });
+        const launch = yield* sakuban.prepareLaunch({
+          projectId,
+          sectionRef: "01-core#engine",
+          scope: "slice",
+        });
+        return launch.baseCommit;
+      }).pipe(Effect.provide(makeSakubanLayer(projectId, repo)));
+
+      const baseThread: Partial<OrchestrationV2ThreadShell> = {
+        id: threadId,
+        projectId,
+        worktreePath: null,
+        specOrigin: {
+          sectionRef: "01-core#engine",
+          scope: "slice",
+          revision: "rev-1",
+          baseCommit: baseCommit ?? undefined,
+        },
+      };
+
+      const withNullBranch = yield* SakubanService.SakubanService.pipe(
+        Effect.flatMap((sakuban) => sakuban.getThreadProposals({ projectId, threadId })),
+        Effect.provide(makeSakubanLayer(projectId, repo, { ...baseThread, branch: null })),
+      );
+      expect(withNullBranch.files).toEqual([]);
+
+      const withMissingBranch = yield* SakubanService.SakubanService.pipe(
+        Effect.flatMap((sakuban) => sakuban.getThreadProposals({ projectId, threadId })),
+        Effect.provide(
+          makeSakubanLayer(projectId, repo, { ...baseThread, branch: "not-created-yet" }),
+        ),
+      );
+      expect(withMissingBranch.files).toEqual([]);
     }).pipe(Effect.provide(BaseTestLayer)),
   );
 });

@@ -10,6 +10,11 @@ import {
   type SpecUndoStack,
 } from "@t3tools/client-runtime/sakuban";
 import {
+  atomCommandFailureMessage,
+  isAtomCommandInterrupted,
+  type AtomCommandResult,
+} from "@t3tools/client-runtime/state/runtime";
+import {
   TrimmedNonEmptyString,
   type EnvironmentId,
   type ProjectId,
@@ -17,6 +22,7 @@ import {
 import {
   REFUSAL_TEXT,
   buildWorkspace,
+  comparePaths,
   deleteSection,
   getSection,
   insertSection,
@@ -31,10 +37,10 @@ import {
   type SpecFileData,
   type SpecWorkspace,
 } from "@t3tools/shared/sakuban";
-import { useGT } from "gt-react";
+import { getMessages, useGT } from "gt-react";
 import { useState } from "react";
 
-import { toastManager } from "~/components/ui/toast";
+import { stackedThreadToast, toastManager } from "~/components/ui/toast";
 import { useEnvironmentQuery } from "~/state/query";
 import { sakubanEnvironment } from "~/state/sakuban";
 import { useAtomCommand } from "~/state/use-atom-command";
@@ -129,11 +135,11 @@ export function useSakubanWorkspace(input: UseSakubanWorkspaceInput): SakubanWor
     environmentId !== null && projectId !== null ? `${environmentId}:${projectId}` : "";
   const [overlayState, setOverlayState] = useState<{
     readonly scopeKey: string;
-    readonly dataUpdatedAt: number;
+    readonly writtenAt: number;
     readonly files: ReadonlyMap<string, SpecFileData | null>;
   }>({
     scopeKey,
-    dataUpdatedAt: query.dataUpdatedAt,
+    writtenAt: 0,
     files: new Map(),
   });
   const [undoState, setUndoState] = useState<{
@@ -146,7 +152,7 @@ export function useSakubanWorkspace(input: UseSakubanWorkspaceInput): SakubanWor
   const [saving, setSaving] = useState(false);
 
   const activeOverlay =
-    overlayState.scopeKey === scopeKey && overlayState.dataUpdatedAt === query.dataUpdatedAt
+    overlayState.scopeKey === scopeKey && query.dataUpdatedAt <= overlayState.writtenAt
       ? overlayState.files
       : new Map<string, SpecFileData | null>();
   const undoStack = undoState.scopeKey === scopeKey ? undoState.stack : EMPTY_UNDO_STACK;
@@ -155,19 +161,32 @@ export function useSakubanWorkspace(input: UseSakubanWorkspaceInput): SakubanWor
   const files = mergeOverlayFiles(baseFiles, activeOverlay);
   const workspace = query.data !== null ? buildWorkspace(files) : null;
 
+  const showFailure = async (title: string, result: AtomCommandResult<unknown, unknown>) => {
+    if (result._tag !== "Failure" || isAtomCommandInterrupted(result)) return;
+    toastManager.add(
+      stackedThreadToast({
+        type: "error",
+        title,
+        description: atomCommandFailureMessage(result, await getMessages()),
+      }),
+    );
+  };
+
   const updateOverlayFile = (path: string, file: SpecFileData | null) => {
+    const writtenAt = Date.now();
     setOverlayState((prev) => {
       const nextMap =
-        prev.scopeKey === scopeKey && prev.dataUpdatedAt === query.dataUpdatedAt
+        prev.scopeKey === scopeKey && query.dataUpdatedAt <= prev.writtenAt
           ? new Map(prev.files)
           : new Map<string, SpecFileData | null>();
       nextMap.set(path, file);
       return {
         scopeKey,
-        dataUpdatedAt: query.dataUpdatedAt,
+        writtenAt,
         files: nextMap,
       };
     });
+    query.refresh();
   };
 
   const commitWrite = async (options: {
@@ -194,6 +213,7 @@ export function useSakubanWorkspace(input: UseSakubanWorkspaceInput): SakubanWor
     setSaving(false);
 
     if (result._tag === "Failure") {
+      void showFailure(gt`Could not save the spec`, result);
       return null;
     }
 
@@ -546,7 +566,10 @@ export function useSakubanWorkspace(input: UseSakubanWorkspaceInput): SakubanWor
       },
     });
     setSaving(false);
-    if (result._tag === "Failure") return false;
+    if (result._tag === "Failure") {
+      void showFailure(gt`Could not save the checkpoint`, result);
+      return false;
+    }
     toastManager.add({
       title: gt`Spec checkpoint saved`,
       description: `${result.value.sha.slice(0, 7)} · ${result.value.subject}`,
@@ -616,12 +639,24 @@ export function useSakubanWorkspace(input: UseSakubanWorkspaceInput): SakubanWor
     return entry.selectedRefAfter;
   };
 
+  const hasGit = query.data?.hasGit ?? false;
+  const dirtySpecFiles = hasGit
+    ? Array.from(
+        new Set([
+          ...(query.data?.git?.dirtySpecFiles ?? []),
+          ...Array.from(activeOverlay.entries())
+            .filter(([, file]) => file !== null)
+            .map(([path]) => path),
+        ]),
+      ).toSorted(comparePaths)
+    : [];
+
   return {
     workspace,
     files,
     specDir: query.data?.specDir ?? null,
-    hasGit: query.data?.hasGit ?? false,
-    dirtySpecFiles: query.data?.git?.dirtySpecFiles ?? [],
+    hasGit,
+    dirtySpecFiles,
     isPending: query.isPending,
     saving,
     error: query.error,

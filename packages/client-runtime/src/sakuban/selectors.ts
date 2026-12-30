@@ -1,6 +1,7 @@
 import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
 import type { ThreadSpecOrigin } from "@t3tools/contracts/sakuban";
-import { compileContext, type SpecWorkspace } from "@t3tools/shared/sakuban";
+import { compileContext, resolveStoredRef, type SpecWorkspace } from "@t3tools/shared/sakuban";
+import * as DateTime from "effect/DateTime";
 
 import { scopedProjectKey, scopeProjectRef } from "../environment/scoped.ts";
 import type { EnvironmentProject, EnvironmentThreadShell } from "../state/models.ts";
@@ -9,6 +10,7 @@ import {
   derivePhysicalProjectKey,
   type ProjectGroupingSettings,
 } from "../state/projectGrouping.ts";
+import { effectiveSnoozed } from "../state/threadSettled.ts";
 import { resolveThreadListRowStatus, type ThreadListStatus } from "../state/threadStatus.ts";
 
 export interface ProjectCheckoutChoice {
@@ -200,7 +202,9 @@ export function indexThreadsBySection(
     const origin = getThreadSpecOrigin(thread);
     if (!origin) continue;
 
-    let bucket = index.get(origin.sectionRef);
+    const sectionRef =
+      (workspace && resolveStoredRef(workspace, origin.sectionRef)?.ref) ?? origin.sectionRef;
+    let bucket = index.get(sectionRef);
     if (!bucket) {
       bucket = {
         all: [],
@@ -210,7 +214,7 @@ export function indexThreadsBySection(
         settled: [],
         driftedCount: 0,
       };
-      index.set(origin.sectionRef, bucket);
+      index.set(sectionRef, bucket);
     }
 
     bucket.all.push(thread);
@@ -218,11 +222,11 @@ export function indexThreadsBySection(
       bucket.settled.push(thread);
     } else {
       bucket.active.push(thread);
-    }
-    if (isThreadShellAttention(thread)) {
-      bucket.needsAttention.push(thread);
-    } else if (isThreadShellWorking(thread)) {
-      bucket.working.push(thread);
+      if (isThreadShellAttention(thread)) {
+        bucket.needsAttention.push(thread);
+      } else if (isThreadShellWorking(thread)) {
+        bucket.working.push(thread);
+      }
     }
     if (isSpecThreadDrifted(thread, workspace)) {
       bucket.driftedCount += 1;
@@ -261,7 +265,9 @@ export function buildProjectOverviewModel(input: {
   readonly environmentId: EnvironmentId;
   readonly threads: ReadonlyArray<EnvironmentThreadShell>;
   readonly workspace: SpecWorkspace | null;
+  readonly now?: string;
 }): ProjectOverviewModel {
+  const now = input.now ?? DateTime.formatIso(DateTime.nowUnsafe());
   const projectThreads = input.threads.filter(
     (thread) =>
       thread.environmentId === input.environmentId &&
@@ -289,10 +295,12 @@ export function buildProjectOverviewModel(input: {
       unlinked.push(thread);
     }
 
-    if (isThreadShellAttention(thread)) {
-      needsAttention.push(thread);
-    } else if (isThreadShellWorking(thread)) {
-      working.push(thread);
+    if (!settled && !effectiveSnoozed(thread, { now })) {
+      if (isThreadShellAttention(thread)) {
+        needsAttention.push(thread);
+      } else if (isThreadShellWorking(thread)) {
+        working.push(thread);
+      }
     }
   }
 

@@ -46,7 +46,7 @@ const ownText = (chapter: Chapter, section: Section, end = section.ownEndLine): 
   return chapter.lines.slice(section.headingLine, last + 1).join("\n");
 };
 
-export function subtreeSource(chapter: Chapter, section: Section): string {
+function subtreeSource(chapter: Chapter, section: Section): string {
   return chapter.sections
     .filter((s) => s.headingLine >= section.headingLine && s.headingLine < section.subtreeEndLine)
     .map((s) => sectionSource(chapter, s))
