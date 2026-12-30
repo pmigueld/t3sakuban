@@ -3,14 +3,15 @@ import {
   compileContext,
   getSection,
   type RunScope,
-  type Section,
   type SpecWorkspace,
 } from "@t3tools/shared/sakuban";
 import { T } from "gt-react";
-import type { ReactNode } from "react";
 
+import { cn } from "~/lib/utils";
 import { SakubanInlineMarkdown, SakubanMarkdown } from "./SakubanMarkdown";
 import { SakubanSectionEditor } from "./SakubanSectionEditor";
+
+import "./sakubanCanvas.css";
 
 export interface SakubanDocumentViewProps {
   readonly workspace: SpecWorkspace;
@@ -23,7 +24,6 @@ export interface SakubanDocumentViewProps {
   readonly onStartEdit: (ref: string) => void;
   readonly onCancelEdit: () => void;
   readonly onSaveSection: (ref: string, title: string, body: string) => void | Promise<unknown>;
-  readonly renderSectionMeta?: (section: Section, isSelected: boolean) => ReactNode;
 }
 
 function headingClass(level: number): string {
@@ -50,7 +50,6 @@ export function SakubanDocumentView({
   onStartEdit,
   onCancelEdit,
   onSaveSection,
-  renderSectionMeta,
 }: SakubanDocumentViewProps) {
   const selected = getSection(workspace, selectedRef);
   const lights = cardLights(workspace, selected?.ref ?? null);
@@ -60,8 +59,11 @@ export function SakubanDocumentView({
       : null;
 
   return (
-    <div className="h-full overflow-y-auto scrollbar-gutter-both px-6 py-8">
-      <div className="mx-auto flex max-w-3xl flex-col gap-10 pb-24">
+    <div
+      data-sakuban="document"
+      className="h-full overflow-y-auto bg-(--sakuban-desk) px-4 py-8 scrollbar-gutter-both sm:px-6"
+    >
+      <div className="mx-auto flex max-w-3xl flex-col gap-10 rounded-xl border border-border/60 bg-card px-6 py-8 shadow-xs sm:px-10 sm:py-10">
         {workspace.chapters.map((chapter) => (
           <section key={chapter.key} className="flex flex-col gap-5">
             <div className="flex items-center gap-3 border-b border-border/70 pb-2">
@@ -102,7 +104,7 @@ export function SakubanDocumentView({
                 }
 
                 const borderAccent = isSelected
-                  ? "border-l-primary bg-card/70"
+                  ? "border-l-primary bg-muted/35"
                   : light === "within" || light === "lineage"
                     ? "border-l-primary/35"
                     : "border-l-transparent hover:border-l-border";
@@ -119,23 +121,20 @@ export function SakubanDocumentView({
                       }
                     }}
                     tabIndex={0}
-                    className={`cursor-pointer rounded-r-lg border-l-2 py-2 pr-3 pl-4 transition-all outline-none ${borderAccent} ${
-                      dimmed ? "opacity-30" : ""
-                    }`}
+                    className={cn(
+                      "cursor-pointer rounded-r-lg border-l-2 py-2 pr-3 pl-4 transition-all outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
+                      borderAccent,
+                      dimmed && "opacity-30",
+                    )}
                   >
-                    <div className="mb-1.5 flex items-center justify-between gap-3">
-                      <h2 className={headingClass(section.level)}>
-                        <SakubanInlineMarkdown
-                          text={section.title}
-                          workspace={workspace}
-                          chapterKey={section.chapterKey}
-                          onSelectSection={onSelectSection}
-                        />
-                      </h2>
-                      {renderSectionMeta ? (
-                        <div className="shrink-0">{renderSectionMeta(section, isSelected)}</div>
-                      ) : null}
-                    </div>
+                    <h2 className={cn("mb-1.5", headingClass(section.level))}>
+                      <SakubanInlineMarkdown
+                        text={section.title}
+                        workspace={workspace}
+                        chapterKey={section.chapterKey}
+                        onSelectSection={onSelectSection}
+                      />
+                    </h2>
                     {section.body.trim().length > 0 ? (
                       <SakubanMarkdown
                         text={section.body}

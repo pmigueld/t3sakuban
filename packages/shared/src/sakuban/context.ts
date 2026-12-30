@@ -309,7 +309,7 @@ export function compileContext(
   };
 }
 
-export function shortRevision(revision: string): string {
+function shortRevision(revision: string): string {
   return revision.slice(0, 8);
 }
 

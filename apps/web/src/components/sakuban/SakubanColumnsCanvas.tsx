@@ -9,6 +9,7 @@ import {
   getSection,
   relocationPlan,
   withChildSlot,
+  type CardLight,
   type Placement,
   type RunScope,
   type Section,
@@ -23,11 +24,22 @@ import {
   useState,
   type DragEvent,
   type KeyboardEvent,
+  type MouseEvent,
   type ReactNode,
 } from "react";
 
+import { Button } from "~/components/ui/button";
+import { useStableCallback } from "~/hooks/useStableCallback";
 import { observeResize } from "~/lib/observeResize";
-
+import { cn } from "~/lib/utils";
+import { textDirection } from "~/textDirection";
+import {
+  focusIfNothingFocused,
+  focusUnlessTyping,
+  isControlActivation,
+  isEditableTarget,
+  isOwnClick,
+} from "./sakubanKeys";
 import { SakubanInlineMarkdown, SakubanMarkdown } from "./SakubanMarkdown";
 import { SakubanSectionEditor } from "./SakubanSectionEditor";
 
@@ -40,6 +52,7 @@ export interface SakubanColumnsCanvasProps {
   readonly scope: RunScope;
   readonly contextHighlight: boolean;
   readonly saving?: boolean;
+  /** Changing it lines the columns up again, and takes focus nothing else has. */
   readonly revealKey?: string;
   readonly showTrail?: boolean;
   readonly onSelectSection: (ref: string) => void;
@@ -55,12 +68,8 @@ export interface SakubanColumnsCanvasProps {
     targetRef: string,
     placement: Placement,
   ) => void | Promise<unknown>;
-  readonly onUndo?: () => void | Promise<unknown>;
-  readonly onRedo?: () => void | Promise<unknown>;
-  readonly onRequestRun?: (section: Section) => void;
-  readonly onToggleContextHighlight?: () => void;
   readonly renderCardMeta?: (section: Section, isSelected: boolean) => ReactNode;
-  readonly renderCardFooter?: (section: Section, isSelected: boolean) => ReactNode;
+  readonly renderCardFooter?: (section: Section) => ReactNode;
   readonly renderCardPopover?: (section: Section) => ReactNode;
 }
 
@@ -70,24 +79,59 @@ interface DropPreview {
   readonly allowed: boolean;
 }
 
-function isEditableTarget(target: EventTarget | null): boolean {
-  if (!(target instanceof HTMLElement)) return false;
-  const tag = target.tagName;
-  if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || target.isContentEditable) {
-    return true;
-  }
-  return target.closest('[role="dialog"], [role="menu"], [role="listbox"]') !== null;
-}
+const LIGHT_CLASS: Record<CardLight, string> = {
+  selected: "z-2 rounded-lg bg-(--sakuban-paper) text-foreground",
+  within: "bg-(--sakuban-paper) text-foreground",
+  lineage:
+    "bg-(--sakuban-paper-near) text-foreground/90 hover:bg-(--sakuban-paper) hover:text-foreground",
+  near: "bg-(--sakuban-paper-near) text-foreground/90 hover:bg-(--sakuban-paper) hover:text-foreground",
+  far: "bg-(--sakuban-paper-far) text-foreground/65 hover:bg-(--sakuban-paper-near) hover:text-foreground/90",
+};
 
-function scrollColumnToRange(
-  colEl: HTMLDivElement,
-  minTop: number,
-  maxBottom: number,
+const smoothUnlessReduced = (): ScrollBehavior =>
+  window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth";
+
+/** Centres a run of cards in their column. One taller than the column starts at the top. */
+function centerInColumn(
+  column: HTMLElement,
+  first: HTMLElement,
+  last: HTMLElement,
   behavior: ScrollBehavior,
 ): void {
-  const fits = maxBottom - minTop <= colEl.clientHeight - 24;
-  const top = Math.max(0, fits ? (minTop + maxBottom) / 2 - colEl.clientHeight / 2 : minTop - 16);
-  colEl.scrollTo({ top, behavior });
+  const offset = column.scrollTop - column.getBoundingClientRect().top;
+  const top = first.getBoundingClientRect().top + offset;
+  const bottom = last.getBoundingClientRect().bottom + offset;
+  const fits = bottom - top <= column.clientHeight - 24;
+  column.scrollTo({
+    top: fits ? (top + bottom - column.clientHeight) / 2 : top - 16,
+    behavior,
+  });
+}
+
+/** Sits on the edge of the selected card, so selecting one does not move the others. */
+function InsertButton({
+  label,
+  edge,
+  onClick,
+}: {
+  readonly label: string;
+  readonly edge: "top" | "bottom";
+  readonly onClick: () => void;
+}) {
+  return (
+    <div
+      className={cn(
+        "pointer-events-none absolute inset-x-0 z-20 flex justify-center",
+        edge === "top" ? "-top-2.5" : "-bottom-2.5",
+      )}
+    >
+      <span className="pointer-events-auto flex rounded-full border border-border bg-background">
+        <Button size="icon-tiny" variant="ghost-muted" aria-label={label} onClick={onClick}>
+          <PlusIcon />
+        </Button>
+      </span>
+    </div>
+  );
 }
 
 export function SakubanColumnsCanvas({
@@ -97,7 +141,7 @@ export function SakubanColumnsCanvas({
   scope,
   contextHighlight,
   saving = false,
-  revealKey,
+  revealKey = "",
   showTrail = true,
   onSelectSection,
   onStartEdit,
@@ -108,10 +152,6 @@ export function SakubanColumnsCanvas({
   onAddFirstSection,
   onMoveSibling,
   onRelocateCard,
-  onUndo,
-  onRedo,
-  onRequestRun,
-  onToggleContextHighlight,
   renderCardMeta,
   renderCardFooter,
   renderCardPopover,
@@ -119,13 +159,12 @@ export function SakubanColumnsCanvas({
   const gt = useGT();
   const [draggingRef, setDraggingRef] = useState<string | null>(null);
   const [dropPreview, setDropPreview] = useState<DropPreview | null>(null);
-  const [resizeTick, setResizeTick] = useState(0);
-
+  const containerRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLDivElement | null>(null);
-  const colRefs = useRef<Map<number, HTMLDivElement>>(new Map());
-  const cardRefs = useRef<Map<string, HTMLDivElement>>(new Map());
-  const slotRefs = useRef<Map<number, HTMLButtonElement>>(new Map());
-  const settledRef = useRef(false);
+  const columnRefs = useRef<Map<number, HTMLElement>>(new Map());
+  const cardRefs = useRef<Map<string, HTMLElement>>(new Map());
+  const slotRef = useRef<HTMLButtonElement | null>(null);
+  const alignedOnce = useRef(false);
 
   const selected = getSection(workspace, selectedRef);
   const ancestors = selected ? getAncestors(workspace, selected) : [];
@@ -138,99 +177,62 @@ export function SakubanColumnsCanvas({
       ? new Set(compileContext(workspace, selected.ref, scope)?.includedRefs ?? [])
       : null;
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- re-align Miller columns when the canvas viewport resizes
-  useEffect(() => {
-    const canvasEl = canvasRef.current;
-    if (!canvasEl) return;
-    return observeResize(canvasEl, () => {
-      setResizeTick((tick) => tick + 1);
-    });
-  }, []);
+  const revealRef = selected?.ref ?? null;
+  const isEditing = editingRef !== null;
 
-  const alignKey = `${editingRef ?? ""}:${revealKey ?? ""}:${resizeTick}`;
+  const cardOrder = columns
+    .flatMap((column) => column.groups.flatMap((group) => group.sections.map((card) => card.ref)))
+    .join("\n");
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Gingko Writer lineage alignment across all columns and horizontal centering
+  const align = useStableCallback((behavior: ScrollBehavior) => {
+    if (selected === null) return;
+    const targets = alignmentTargets(workspace, selected.ref);
+    for (const [depth, column] of columnRefs.current) {
+      const refs = targets.get(depth) ?? [];
+      const slot = depth === selected.depth + 1 ? slotRef.current : null;
+      const first = cardRefs.current.get(refs[0] ?? "") ?? slot;
+      const last = cardRefs.current.get(refs.at(-1) ?? "") ?? slot;
+      if (first && last) centerInColumn(column, first, last, behavior);
+    }
+    const canvas = canvasRef.current;
+    const own = columnRefs.current.get(selected.depth);
+    if (canvas && own) {
+      canvas.scrollTo({
+        left: own.offsetLeft - (canvas.clientWidth - own.offsetWidth) / 2,
+        behavior,
+      });
+    }
+  });
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- scrolls the DOM so the selection, its parents and its subsections sit side by side
   useLayoutEffect(() => {
-    if (alignKey.length === 0) return;
-    const canvasEl = canvasRef.current;
-    const targets = alignmentTargets(workspace, selected?.ref ?? null);
-    const prefersReducedMotion =
-      typeof window !== "undefined" &&
-      window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-    const behavior: ScrollBehavior =
-      settledRef.current && !prefersReducedMotion ? "smooth" : "auto";
-    settledRef.current = true;
+    align(alignedOnce.current ? smoothUnlessReduced() : "auto");
+    alignedOnce.current = true;
+    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- not on every refetch, which would undo the user's own scrolling
+  }, [align, revealRef, revealKey, editingRef, cardOrder]);
 
-    for (const column of columns) {
-      const colEl = colRefs.current.get(column.depth);
-      if (!colEl) continue;
-      const colRect = colEl.getBoundingClientRect();
-      const targetRefs = targets.get(column.depth);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- lines the columns up again when the canvas changes size
+  useEffect(() => {
+    if (canvasRef.current === null) return;
+    return observeResize(canvasRef.current, () => align("auto"));
+  }, [align, canvasRef]);
 
-      if (targetRefs && targetRefs.length > 0) {
-        let minTop = Number.POSITIVE_INFINITY;
-        let maxBottom = Number.NEGATIVE_INFINITY;
-        for (const ref of targetRefs) {
-          const cardEl = cardRefs.current.get(ref);
-          if (!cardEl) continue;
-          const rect = cardEl.getBoundingClientRect();
-          const top = rect.top - colRect.top + colEl.scrollTop;
-          const bottom = rect.bottom - colRect.top + colEl.scrollTop;
-          if (top < minTop) minTop = top;
-          if (bottom > maxBottom) maxBottom = bottom;
-        }
-        if (minTop <= maxBottom) {
-          scrollColumnToRange(colEl, minTop, maxBottom, behavior);
-        }
-      } else {
-        const slotEl = slotRefs.current.get(column.depth);
-        if (slotEl) {
-          const rect = slotEl.getBoundingClientRect();
-          const top = rect.top - colRect.top + colEl.scrollTop;
-          const bottom = rect.bottom - colRect.top + colEl.scrollTop;
-          scrollColumnToRange(colEl, top, bottom, behavior);
-        }
-      }
-    }
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- moves DOM focus to the board on opening, so its keys work at once
+  useEffect(() => focusUnlessTyping(containerRef.current), []);
 
-    if (canvasEl && selected) {
-      const own = colRefs.current.get(selected.depth);
-      if (own) {
-        canvasEl.scrollTo({
-          left: Math.max(0, own.offsetLeft - (canvasEl.clientWidth - own.offsetWidth) / 2),
-          behavior,
-        });
-      }
-    }
-  }, [workspace, selected, alignKey, columns, colRefs, cardRefs, slotRefs]);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- takes DOM focus back when a removed card or editor drops it
+  useEffect(() => {
+    if (!isEditing) focusIfNothingFocused(containerRef.current);
+    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- a deleted card or closed dock takes focus with it
+  }, [isEditing, revealRef, revealKey]);
 
   const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
-    if (isEditableTarget(event.target)) return;
+    if (event.defaultPrevented || isEditableTarget(event.target) || isControlActivation(event)) {
+      return;
+    }
+    if (editingRef !== null || !selected) return;
 
     const mod = event.metaKey || event.ctrlKey;
-
-    if (mod && event.key.toLowerCase() === "z") {
-      event.preventDefault();
-      if (event.shiftKey) {
-        void onRedo?.();
-      } else {
-        void onUndo?.();
-      }
-      return;
-    }
-
-    if (event.key === "Escape") {
-      if (editingRef !== null) {
-        event.preventDefault();
-        onCancelEdit();
-      } else if (contextHighlight) {
-        event.preventDefault();
-        onToggleContextHighlight?.();
-      }
-      return;
-    }
-
-    if (!selected) return;
 
     if (mod && event.key === "Enter") {
       event.preventDefault();
@@ -244,11 +246,13 @@ export function SakubanColumnsCanvas({
       return;
     }
 
-    if (event.altKey && (event.key === "ArrowUp" || event.key === "ArrowDown")) {
+    if (!mod && event.altKey && (event.key === "ArrowUp" || event.key === "ArrowDown")) {
       event.preventDefault();
       void onMoveSibling?.(selected.ref, event.key === "ArrowUp" ? "up" : "down");
       return;
     }
+
+    if (mod || event.altKey) return;
 
     if (event.key === "ArrowDown" || event.key === "j") {
       event.preventDefault();
@@ -281,22 +285,22 @@ export function SakubanColumnsCanvas({
     if (event.key === "Enter") {
       event.preventDefault();
       onStartEdit(selected.ref);
-      return;
-    }
-
-    if (event.key === "r" || event.key === "R") {
-      event.preventDefault();
-      onRequestRun?.(selected);
-      return;
-    }
-
-    if (event.key === "x" || event.key === "X") {
-      event.preventDefault();
-      onToggleContextHighlight?.();
     }
   };
 
-  const computeDropPlacement = (event: DragEvent<HTMLDivElement>): Placement => {
+  // The first click moves the columns, so the second can land on another card.
+  const handleCardClick = (event: MouseEvent<HTMLElement>, ref: string) => {
+    if (event.detail > 1 || !isOwnClick(event) || window.getSelection()?.toString()) return;
+    if (ref !== selected?.ref) onSelectSection(ref);
+  };
+
+  const handleCardDoubleClick = (event: MouseEvent<HTMLElement>) => {
+    if (!isOwnClick(event) || !selected) return;
+    window.getSelection()?.removeAllRanges();
+    onStartEdit(selected.ref);
+  };
+
+  const computeDropPlacement = (event: DragEvent<HTMLElement>): Placement => {
     const rect = event.currentTarget.getBoundingClientRect();
     const relX = (event.clientX - rect.left) / Math.max(rect.width, 1);
     const relY = (event.clientY - rect.top) / Math.max(rect.height, 1);
@@ -304,7 +308,7 @@ export function SakubanColumnsCanvas({
     return relY < 0.5 ? "before" : "after";
   };
 
-  const handleCardDragOver = (event: DragEvent<HTMLDivElement>, target: Section) => {
+  const handleCardDragOver = (event: DragEvent<HTMLElement>, target: Section) => {
     if (!draggingRef || draggingRef === target.ref || !onRelocateCard) return;
     event.preventDefault();
     const placement = computeDropPlacement(event);
@@ -324,7 +328,7 @@ export function SakubanColumnsCanvas({
     });
   };
 
-  const handleCardDrop = (event: DragEvent<HTMLDivElement>, target: Section) => {
+  const handleCardDrop = (event: DragEvent<HTMLElement>, target: Section) => {
     event.preventDefault();
     const sourceRef = draggingRef;
     const preview = dropPreview;
@@ -334,16 +338,16 @@ export function SakubanColumnsCanvas({
     void onRelocateCard?.(sourceRef, target.ref, preview.placement);
   };
 
-  const handleCardClick = (sectionRef: string) => {
-    const selectionText = typeof window !== "undefined" ? window.getSelection()?.toString() : "";
-    if (selectionText && selectionText.length > 0) return;
-    onSelectSection(sectionRef);
-  };
-
   const lineageTrail = selected ? [...ancestors, selected] : [];
 
   return (
-    <div tabIndex={0} onKeyDown={handleKeyDown} data-sakuban="canvas-frame" className="h-full">
+    <div
+      ref={containerRef}
+      tabIndex={0}
+      onKeyDown={handleKeyDown}
+      data-sakuban="canvas-frame"
+      className="flex h-full min-h-0 flex-col bg-(--sakuban-desk) outline-none"
+    >
       {showTrail && lineageTrail.length > 0 ? (
         <div data-sakuban="trail-strip">
           <nav aria-label={gt`Section lineage`} data-sakuban="trail">
@@ -353,9 +357,10 @@ export function SakubanColumnsCanvas({
                 <button
                   type="button"
                   onClick={() => onSelectSection(step.ref)}
-                  className={`rounded-full px-1.5 py-0.5 transition-colors hover:bg-accent hover:text-foreground focus:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset ${
-                    step.ref === selected?.ref ? "font-medium text-foreground" : ""
-                  }`}
+                  className={cn(
+                    "rounded-full px-1.5 py-0.5 transition-colors hover:bg-accent hover:text-foreground focus:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
+                    step.ref === selected?.ref && "font-medium text-foreground",
+                  )}
                 >
                   {step.title}
                 </button>
@@ -365,70 +370,75 @@ export function SakubanColumnsCanvas({
         </div>
       ) : null}
 
-      <div ref={canvasRef} data-sakuban="canvas">
+      <div
+        ref={canvasRef}
+        data-sakuban="canvas"
+        className="relative flex min-h-0 flex-1 gap-px overflow-x-auto overflow-y-hidden bg-(--sakuban-desk)"
+      >
         {columns.map((column) => (
           <div
             key={column.depth}
             ref={(node) => {
               if (node) {
-                colRefs.current.set(column.depth, node);
+                columnRefs.current.set(column.depth, node);
               } else {
-                colRefs.current.delete(column.depth);
+                columnRefs.current.delete(column.depth);
               }
             }}
-            data-sakuban="col"
+            data-sakuban="column"
+            className="h-full shrink-0 overflow-x-hidden overflow-y-auto overscroll-contain"
           >
             {column.groups.map((group) => {
-              const hasPreamble = group.preamble !== null && group.preamble.trim().length > 0;
+              const preamble = group.preamble?.trim() ? group.preamble : null;
+              const lastIndex = group.sections.length - 1;
 
               return (
-                <div key={group.key} data-sakuban="group">
+                <div key={group.key} className="mb-2 flex flex-col gap-px">
                   {group.label !== null ? (
-                    <div data-sakuban="group-label">
-                      <span dir="ltr" className="truncate">
+                    <div className="flex items-center justify-between gap-2 px-1 pb-1">
+                      <span dir="ltr" className="truncate font-mono text-2xs text-muted-foreground">
                         {group.label}
                       </span>
                       {group.sections.length === 0 && onAddFirstSection ? (
-                        <button
-                          type="button"
+                        <Button
+                          size="micro"
+                          variant="ghost-muted"
                           onClick={() => void onAddFirstSection(group.chapterKey)}
-                          className="inline-flex shrink-0 items-center gap-1 rounded px-1.5 py-0.5 font-sans text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
                         >
-                          <PlusIcon className="size-3" />
+                          <PlusIcon />
                           <T>Add section</T>
-                        </button>
+                        </Button>
                       ) : null}
                     </div>
                   ) : null}
 
-                  {hasPreamble ? (
+                  {preamble !== null ? (
                     <div
-                      data-sakuban="card-wrap"
-                      data-first="true"
-                      data-last={group.sections.length === 0 ? "true" : undefined}
+                      className={cn(
+                        "rounded-t-lg px-5 py-3 italic",
+                        LIGHT_CLASS.far,
+                        lastIndex === -1 && "rounded-b-lg",
+                      )}
                     >
-                      <div data-sakuban="card" data-preamble="true" data-light="near">
-                        <SakubanMarkdown
-                          text={group.preamble ?? ""}
-                          workspace={workspace}
-                          chapterKey={group.chapterKey}
-                          onSelectSection={onSelectSection}
-                        />
-                      </div>
+                      <SakubanMarkdown
+                        text={preamble}
+                        workspace={workspace}
+                        chapterKey={group.chapterKey}
+                        onSelectSection={onSelectSection}
+                      />
                     </div>
                   ) : null}
 
                   {group.sections.map((section, index) => {
                     const isSelected = section.ref === selected?.ref;
-                    const isEditing = section.ref === editingRef;
-                    const isFirst = index === 0 && !hasPreamble;
-                    const isLast = index === group.sections.length - 1;
-                    const dimmedByContext = includedSet !== null && !includedSet.has(section.ref);
+                    const isCardEditing = section.ref === editingRef;
+                    const isEmpty = section.body.trim().length === 0;
                     const preview = dropPreview?.targetRef === section.ref ? dropPreview : null;
-                    const light = lights.get(section.ref) ?? "far";
+                    const footerContent = isSelected ? renderCardFooter?.(section) : null;
+                    const popoverContent = isSelected ? renderCardPopover?.(section) : null;
 
                     return (
-                      <div
+                      <article
                         key={section.ref}
                         ref={(node) => {
                           if (node) {
@@ -437,9 +447,16 @@ export function SakubanColumnsCanvas({
                             cardRefs.current.delete(section.ref);
                           }
                         }}
-                        data-sakuban="card-wrap"
-                        data-first={isFirst ? "true" : undefined}
-                        data-last={isLast ? "true" : undefined}
+                        aria-current={isSelected || undefined}
+                        className={cn(
+                          "relative transition duration-150",
+                          index === 0 && preamble === null && "rounded-t-lg",
+                          index === lastIndex && "rounded-b-lg",
+                          LIGHT_CLASS[lights.get(section.ref) ?? "far"],
+                          includedSet !== null &&
+                            !includedSet.has(section.ref) &&
+                            "opacity-25 hover:opacity-60",
+                        )}
                         onDragOver={(event) => handleCardDragOver(event, section)}
                         onDragLeave={() => {
                           if (dropPreview?.targetRef === section.ref) {
@@ -448,77 +465,70 @@ export function SakubanColumnsCanvas({
                         }}
                         onDrop={(event) => handleCardDrop(event, section)}
                       >
-                        {preview?.placement === "before" ? (
-                          <div
-                            className={`h-0.5 rounded-full ${
-                              preview.allowed ? "bg-primary" : "bg-destructive"
-                            }`}
+                        {isSelected ? (
+                          <span
+                            aria-hidden
+                            className="pointer-events-none absolute inset-0 z-10 rounded-lg border border-s-3 border-primary"
+                          />
+                        ) : null}
+                        {preview !== null ? (
+                          <span
+                            aria-hidden
+                            className={cn(
+                              "pointer-events-none absolute z-20",
+                              preview.allowed ? "border-primary" : "border-destructive",
+                              preview.placement === "before" && "inset-x-0 top-0 border-t-2",
+                              preview.placement === "after" && "inset-x-0 bottom-0 border-b-2",
+                              preview.placement === "child" && "inset-0 border-2",
+                            )}
                           />
                         ) : null}
 
-                        {isEditing ? (
-                          <SakubanSectionEditor
-                            section={section}
-                            workspace={workspace}
-                            saving={saving}
-                            onSave={(title, body) => onSaveSection(section.ref, title, body)}
-                            onCancel={onCancelEdit}
-                          />
+                        {isCardEditing ? (
+                          <div className="px-5 py-3">
+                            <SakubanSectionEditor
+                              section={section}
+                              workspace={workspace}
+                              saving={saving}
+                              onSave={(title, body) => onSaveSection(section.ref, title, body)}
+                              onCancel={onCancelEdit}
+                            />
+                          </div>
                         ) : (
                           <div
-                            role="button"
-                            tabIndex={-1}
-                            data-sakuban="card"
-                            data-light={light}
-                            data-dim={dimmedByContext ? "true" : undefined}
-                            onClick={() => handleCardClick(section.ref)}
-                            onDoubleClick={() => onStartEdit(section.ref)}
-                            className={`group text-left ${
-                              preview?.placement === "child"
-                                ? preview.allowed
-                                  ? "ring-2 ring-inset ring-primary"
-                                  : "ring-2 ring-inset ring-destructive"
-                                : ""
-                            }`}
+                            onClick={(event) => handleCardClick(event, section.ref)}
+                            onDoubleClick={handleCardDoubleClick}
+                            className={cn(
+                              "group flex flex-col gap-1 px-5 pt-3 pb-3.5",
+                              !isSelected && "cursor-pointer",
+                            )}
                           >
-                            {isSelected && !isEditing && onAddSibling ? (
-                              <button
-                                type="button"
-                                aria-label={gt`Add section above`}
-                                data-sakuban="card-add"
-                                data-position="above"
-                                onClick={(event) => {
-                                  event.stopPropagation();
-                                  void onAddSibling(section.ref, "above");
-                                }}
-                                className="focus:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+                            <div className="flex min-w-0 items-start gap-2">
+                              {onRelocateCard ? (
+                                <span
+                                  draggable
+                                  onDragStart={(event) => {
+                                    event.dataTransfer.effectAllowed = "move";
+                                    event.dataTransfer.setData("text/plain", section.ref);
+                                    setDraggingRef(section.ref);
+                                  }}
+                                  onDragEnd={() => {
+                                    setDraggingRef(null);
+                                    setDropPreview(null);
+                                  }}
+                                  className={cn(
+                                    "absolute start-1 top-4 cursor-grab opacity-0 transition-opacity group-hover:opacity-50 active:cursor-grabbing",
+                                    isSelected && "opacity-50",
+                                  )}
+                                  aria-label={gt`Drag to move or reparent`}
+                                >
+                                  <GripVerticalIcon className="size-3.5" />
+                                </span>
+                              ) : null}
+                              <h3
+                                dir={textDirection(section.title)}
+                                className="min-w-0 flex-1 text-base leading-snug font-semibold wrap-anywhere"
                               >
-                                <PlusIcon className="size-3" />
-                              </button>
-                            ) : null}
-
-                            {onRelocateCard ? (
-                              <span
-                                draggable
-                                data-sakuban="card-grip"
-                                onDragStart={(event) => {
-                                  event.dataTransfer.effectAllowed = "move";
-                                  event.dataTransfer.setData("text/plain", section.ref);
-                                  setDraggingRef(section.ref);
-                                }}
-                                onDragEnd={() => {
-                                  setDraggingRef(null);
-                                  setDropPreview(null);
-                                }}
-                                className="active:cursor-grabbing"
-                                aria-label={gt`Drag to move or reparent`}
-                              >
-                                <GripVerticalIcon className="size-3.5" />
-                              </span>
-                            ) : null}
-
-                            <div className="flex items-start justify-between gap-2">
-                              <h3 className="min-w-0 flex-1 text-sm font-semibold leading-snug">
                                 <SakubanInlineMarkdown
                                   text={section.title}
                                   workspace={workspace}
@@ -527,95 +537,62 @@ export function SakubanColumnsCanvas({
                                 />
                               </h3>
                               {renderCardMeta ? (
-                                <div className="shrink-0">
+                                <div className="flex h-5.5 shrink-0 items-center">
                                   {renderCardMeta(section, isSelected)}
                                 </div>
                               ) : null}
                             </div>
-
-                            {isSelected && !isEditing ? (
-                              <div className="mt-1 flex items-center justify-end gap-2.5 text-2xs text-muted-foreground/75">
-                                <span className="inline-flex items-center gap-1">
-                                  <kbd className="rounded border border-border/80 bg-muted/50 px-1 py-px font-mono text-2xs">
-                                    Enter
-                                  </kbd>{" "}
-                                  <T>Edit</T>
-                                </span>
-                                {onRequestRun ? (
-                                  <span className="inline-flex items-center gap-1">
-                                    <kbd className="rounded border border-border/80 bg-muted/50 px-1 py-px font-mono text-2xs">
-                                      R
-                                    </kbd>{" "}
-                                    <T>Run</T>
-                                  </span>
-                                ) : null}
-                              </div>
-                            ) : null}
-
-                            {section.body.trim().length > 0 ? (
-                              <SakubanMarkdown
-                                text={section.body}
-                                workspace={workspace}
-                                chapterKey={section.chapterKey}
-                                onSelectSection={onSelectSection}
-                                className="mt-2"
-                              />
-                            ) : null}
-
-                            {renderCardFooter ? renderCardFooter(section, isSelected) : null}
-
-                            {isSelected && !isEditing && onAddSibling ? (
-                              <button
-                                type="button"
-                                aria-label={gt`Add section below`}
-                                data-sakuban="card-add"
-                                data-position="below"
-                                onClick={(event) => {
-                                  event.stopPropagation();
-                                  void onAddSibling(section.ref, "below");
-                                }}
-                                className="focus:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
-                              >
-                                <PlusIcon className="size-3" />
-                              </button>
+                            <SakubanMarkdown
+                              text={section.body}
+                              workspace={workspace}
+                              chapterKey={section.chapterKey}
+                              onSelectSection={onSelectSection}
+                            />
+                            {isSelected && isEmpty ? (
+                              <p className="text-sm text-muted-foreground italic">
+                                <T>Double-click or press Enter to write prose…</T>
+                              </p>
                             ) : null}
                           </div>
                         )}
 
-                        {preview?.placement === "after" ? (
-                          <div
-                            className={`h-0.5 rounded-full ${
-                              preview.allowed ? "bg-primary" : "bg-destructive"
-                            }`}
-                          />
+                        {isSelected && !isCardEditing ? (
+                          <>
+                            {footerContent || popoverContent ? (
+                              <div className="sticky bottom-0 rounded-b-lg bg-(--sakuban-paper) px-2 pb-1">
+                                {footerContent}
+                                {popoverContent}
+                              </div>
+                            ) : null}
+                            {onAddSibling ? (
+                              <>
+                                <InsertButton
+                                  edge="top"
+                                  label={gt`Add section above`}
+                                  onClick={() => void onAddSibling(section.ref, "above")}
+                                />
+                                <InsertButton
+                                  edge="bottom"
+                                  label={gt`Add section below`}
+                                  onClick={() => void onAddSibling(section.ref, "below")}
+                                />
+                              </>
+                            ) : null}
+                          </>
                         ) : null}
-
-                        {isSelected && renderCardPopover ? (
-                          <div className="mt-2">{renderCardPopover(section)}</div>
-                        ) : null}
-                      </div>
+                      </article>
                     );
                   })}
 
                   {group.slot && onAddChild ? (
                     <button
+                      ref={slotRef}
                       type="button"
-                      ref={(node) => {
-                        if (node) {
-                          slotRefs.current.set(column.depth, node);
-                        } else {
-                          slotRefs.current.delete(column.depth);
-                        }
-                      }}
-                      data-sakuban="slot"
                       onClick={() => void onAddChild(group.slot!)}
-                      className="focus:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+                      className="mt-1.5 flex min-h-11 items-center gap-1.5 rounded-lg border border-dashed border-muted-foreground/40 px-5 text-start text-xs text-muted-foreground outline-none transition-colors focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring hover:border-primary/50 hover:text-foreground"
                     >
-                      <span className="inline-flex items-center gap-1.5">
-                        <PlusIcon className="size-3.5" />
-                        <T>Add a subsection</T>
-                      </span>
-                      <kbd className="font-mono text-xs opacity-60">⌘→</kbd>
+                      <PlusIcon className="size-3.5" />
+                      <T>Add subsection</T>
                     </button>
                   ) : null}
                 </div>

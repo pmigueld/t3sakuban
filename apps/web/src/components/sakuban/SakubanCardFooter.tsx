@@ -1,0 +1,195 @@
+import { useAtomValue } from "@effect/atom-react";
+import { isSpecThreadDrifted, type SakubanSectionThreads } from "@t3tools/client-runtime/sakuban";
+import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
+import type { ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { Section, SpecFileData, SpecWorkspace } from "@t3tools/shared/sakuban";
+import { T, useGT, Var } from "gt-react";
+import { ChevronDownIcon, ChevronRightIcon, PencilIcon, PlayIcon } from "lucide-react";
+import { useState } from "react";
+
+import { Button } from "~/components/ui/button";
+import { Kbd } from "~/components/ui/kbd";
+import { cn } from "~/lib/utils";
+import { specEditsAtom } from "~/state/sakuban";
+import { RelativeTime } from "../RelativeTime";
+import { splitProposals, useDeclinedProposals } from "./sakubanProposals";
+import { SakubanRunMetrics } from "./SakubanRunTelemetry";
+import {
+  SakubanThreadDot,
+  SakubanThreadStatusLabel,
+  useThreadModelLabel,
+} from "./SakubanThreadStatus";
+
+const newestFirst = (threads: ReadonlyArray<EnvironmentThreadShell>) =>
+  threads.toSorted((left, right) => right.updatedAt.localeCompare(left.updatedAt));
+
+function ThreadRow({
+  thread,
+  showStart,
+  specChanged,
+  muted = false,
+  onOpen,
+}: {
+  readonly thread: EnvironmentThreadShell;
+  /** Tells apart two attempts by the same model. */
+  readonly showStart: boolean;
+  readonly specChanged: boolean;
+  readonly muted?: boolean;
+  readonly onOpen: () => void;
+}) {
+  const model = useThreadModelLabel(thread);
+  return (
+    <button
+      type="button"
+      onClick={onOpen}
+      className={cn(
+        "flex h-7 w-full min-w-0 items-center gap-2 rounded-md px-1.5 text-start text-xs outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+        muted && "opacity-70",
+      )}
+    >
+      <SakubanThreadDot thread={thread} />
+      <span dir="auto" className="max-w-1/2 shrink-0 truncate font-medium text-foreground">
+        {model}
+      </span>{" "}
+      {showStart ? (
+        <span className="hidden shrink-0 text-muted-foreground @3xs:inline">
+          <RelativeTime timestamp={thread.createdAt} />
+        </span>
+      ) : null}
+      <SakubanRunMetrics thread={thread} variant="compact" subscribeDetail={!muted} />
+      <span className="ms-auto min-w-0 truncate">
+        {specChanged ? (
+          <span className="text-warning-foreground">
+            <T context="the spec was edited after this run started">Spec changed</T>
+          </span>
+        ) : (
+          <SakubanThreadStatusLabel thread={thread} />
+        )}
+      </span>
+    </button>
+  );
+}
+
+export function SakubanCardFooter({
+  section,
+  threads,
+  workspace,
+  files,
+  runOpen,
+  onEdit,
+  onRun,
+  onCompare,
+  onOpenThread,
+  onOpenProposals,
+}: {
+  readonly section: Section;
+  readonly threads: SakubanSectionThreads | undefined;
+  readonly workspace: SpecWorkspace;
+  readonly files: ReadonlyArray<SpecFileData>;
+  readonly runOpen: boolean;
+  readonly onEdit: () => void;
+  readonly onRun: () => void;
+  readonly onCompare: () => void;
+  readonly onOpenThread: (threadId: ThreadId) => void;
+  readonly onOpenProposals: (threadId: ThreadId) => void;
+}) {
+  const gt = useGT();
+  const [showSettled, setShowSettled] = useState(false);
+  const { declined } = useDeclinedProposals();
+  const edits = useAtomValue(specEditsAtom(threads?.active ?? []));
+
+  const attention = new Set(threads?.needsAttention);
+  const working = new Set(threads?.working);
+  const byRecency = newestFirst(threads?.active ?? []);
+  const active = [
+    ...byRecency.filter((thread) => attention.has(thread)),
+    ...byRecency.filter((thread) => working.has(thread)),
+    ...byRecency.filter((thread) => !attention.has(thread) && !working.has(thread)),
+  ];
+  const settled = newestFirst(threads?.settled ?? []);
+  const visible = showSettled ? [...active, ...settled] : active;
+  const sharesModel = (thread: EnvironmentThreadShell) =>
+    visible.some(
+      (other) =>
+        other.id !== thread.id && other.modelSelection.model === thread.modelSelection.model,
+    );
+
+  const pendingById = new Map(
+    edits.map((edit) => [
+      edit.threadId,
+      splitProposals(edit.files, files, edit.threadId, declined).pending.length,
+    ]),
+  );
+  const pendingThreads = active.filter((thread) => (pendingById.get(thread.id) ?? 0) > 0);
+  const pendingCount = pendingThreads.reduce(
+    (total, thread) => total + (pendingById.get(thread.id) ?? 0),
+    0,
+  );
+  const reviewNext = pendingThreads[0];
+
+  return (
+    <div className="@container flex flex-col gap-1 border-t border-border/60 px-1.5 py-1.5 text-xs">
+      {visible.length > 0 ? (
+        <ul aria-label={gt`Threads on ${{ title: section.title }}`} className="flex flex-col">
+          {visible.map((thread) => (
+            <li key={thread.id}>
+              <ThreadRow
+                thread={thread}
+                showStart={sharesModel(thread)}
+                specChanged={
+                  !attention.has(thread) &&
+                  !working.has(thread) &&
+                  isSpecThreadDrifted(thread, workspace)
+                }
+                muted={threads?.settled.includes(thread) ?? false}
+                onOpen={() => onOpenThread(thread.id)}
+              />
+            </li>
+          ))}
+        </ul>
+      ) : null}
+      <div className="flex flex-wrap items-center gap-0.5">
+        <Button size="micro" variant="ghost-muted" aria-keyshortcuts="Enter" onClick={onEdit}>
+          <PencilIcon />
+          <T context="verb, edit the section's text">Edit</T>
+          <Kbd aria-hidden>↵</Kbd>
+        </Button>
+        <Button
+          size="micro"
+          variant="ghost-muted"
+          aria-expanded={runOpen}
+          aria-keyshortcuts="R"
+          onClick={onRun}
+        >
+          <PlayIcon />
+          <T context="verb, start agents on this spec section">Run</T>
+          <Kbd aria-hidden>R</Kbd>
+        </Button>
+        {settled.length > 0 ? (
+          <Button
+            size="micro"
+            variant="ghost-muted"
+            aria-expanded={showSettled}
+            onClick={() => setShowSettled(!showSettled)}
+          >
+            {showSettled ? <ChevronDownIcon /> : <ChevronRightIcon className="rtl:rotate-180" />}
+            <T context="number of settled threads">
+              <Var>{settled.length}</Var> settled
+            </T>
+          </Button>
+        ) : null}
+        {(threads?.all.length ?? 0) >= 2 ? (
+          <Button size="micro" variant="ghost-muted" onClick={onCompare}>
+            <T context="verb, compare the attempts on this section">Compare</T>
+          </Button>
+        ) : null}
+        {reviewNext === undefined ? null : (
+          <Button size="micro" variant="ghost-muted" onClick={() => onOpenProposals(reviewNext.id)}>
+            <T context="spec edits agents propose">Proposals</T>{" "}
+            <span className="tabular-nums">{pendingCount}</span>
+          </Button>
+        )}
+      </div>
+    </div>
+  );
+}

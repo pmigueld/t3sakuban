@@ -407,6 +407,30 @@ describe("indexThreadsBySection & buildProjectOverviewModel", () => {
     expect(overview.needsAttention).toEqual([]);
     expect(overview.working).toEqual([]);
   });
+
+  it("counts threads under a moved section's current chapter via marker id", () => {
+    const workspace = makeSampleWorkspace();
+    const movedThread = makeThread({
+      id: ThreadId.make("t-moved"),
+      hasPendingApprovals: true,
+      specOrigin: {
+        sectionRef: "00-old-chapter#login",
+        scope: "slice",
+        revision: "rev-1",
+      },
+    });
+
+    const overview = buildProjectOverviewModel({
+      projectId: PROJECT_A,
+      environmentId: ENV_LOCAL,
+      threads: [movedThread],
+      workspace,
+    });
+
+    expect(overview.specChapters[0]?.key).toBe("01-auth");
+    expect(overview.specChapters[0]?.activeThreadCount).toBe(1);
+    expect(overview.specChapters[0]?.attentionCount).toBe(1);
+  });
 });
 
 describe("conflict-safe spec undo stack", () => {

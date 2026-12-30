@@ -279,6 +279,7 @@ export function buildProjectOverviewModel(input: {
   const needsAttention: EnvironmentThreadShell[] = [];
   const working: EnvironmentThreadShell[] = [];
   const unlinked: EnvironmentThreadShell[] = [];
+  const chapterCounts = new Map<string, { active: number; attention: number }>();
   let totalLinkedThreads = 0;
   let totalActiveThreads = 0;
 
@@ -288,6 +289,8 @@ export function buildProjectOverviewModel(input: {
       totalActiveThreads += 1;
     }
 
+    const actionable = !settled && !effectiveSnoozed(thread, { now });
+    const attention = actionable && isThreadShellAttention(thread);
     const origin = getThreadSpecOrigin(thread);
     if (origin) {
       totalLinkedThreads += 1;
@@ -295,12 +298,21 @@ export function buildProjectOverviewModel(input: {
       unlinked.push(thread);
     }
 
-    if (!settled && !effectiveSnoozed(thread, { now })) {
-      if (isThreadShellAttention(thread)) {
-        needsAttention.push(thread);
-      } else if (isThreadShellWorking(thread)) {
-        working.push(thread);
-      }
+    const section =
+      !settled && origin && input.workspace
+        ? resolveStoredRef(input.workspace, origin.sectionRef)
+        : null;
+    if (section) {
+      const counts = chapterCounts.get(section.chapterKey) ?? { active: 0, attention: 0 };
+      counts.active += 1;
+      if (attention) counts.attention += 1;
+      chapterCounts.set(section.chapterKey, counts);
+    }
+
+    if (attention) {
+      needsAttention.push(thread);
+    } else if (actionable && isThreadShellWorking(thread)) {
+      working.push(thread);
     }
   }
 
@@ -308,25 +320,17 @@ export function buildProjectOverviewModel(input: {
     .sort((left, right) => right.updatedAt.localeCompare(left.updatedAt))
     .slice(0, RECENT_UNLINKED_LIMIT);
 
-  const bySection = indexThreadsBySection(projectThreads, input.workspace);
   const specChapters: ChapterOverviewSummary[] = (input.workspace?.chapters ?? []).map(
     (chapter) => {
       let doneCount = 0;
       let inProgressCount = 0;
       let readyCount = 0;
-      let activeThreadCount = 0;
-      let attentionCount = 0;
+      const counts = chapterCounts.get(chapter.key);
 
       for (const section of chapter.sections) {
         if (section.status === "done") doneCount += 1;
         else if (section.status === "in-progress") inProgressCount += 1;
         else if (section.status === "ready") readyCount += 1;
-
-        const sectionThreads = bySection.get(section.ref);
-        if (sectionThreads) {
-          activeThreadCount += sectionThreads.active.length;
-          attentionCount += sectionThreads.needsAttention.length;
-        }
       }
 
       return {
@@ -337,8 +341,8 @@ export function buildProjectOverviewModel(input: {
         doneCount,
         inProgressCount,
         readyCount,
-        activeThreadCount,
-        attentionCount,
+        activeThreadCount: counts?.active ?? 0,
+        attentionCount: counts?.attention ?? 0,
         firstSectionRef: chapter.sections[0]?.ref ?? null,
       };
     },

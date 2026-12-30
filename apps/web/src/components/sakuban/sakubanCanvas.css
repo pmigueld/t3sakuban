@@ -1,19 +1,11 @@
 @layer components {
-  [data-sakuban="canvas-frame"] {
-    --sakuban-col-w: clamp(19rem, 33.333%, 27rem);
-    --sakuban-desk: color-mix(in oklab, var(--foreground) 4.5%, var(--background));
+  [data-sakuban="canvas-frame"],
+  [data-sakuban="canvas"],
+  [data-sakuban="document"] {
+    --sakuban-desk: color-mix(in oklab, black 5%, var(--background));
     --sakuban-paper: var(--card);
-    --sakuban-paper-near: color-mix(in oklab, var(--card) 74%, var(--sakuban-desk));
-    --sakuban-paper-far: color-mix(in oklab, var(--card) 40%, var(--sakuban-desk));
-
-    position: relative;
-    display: flex;
-    flex: 1;
-    flex-direction: column;
-    min-width: 0;
-    min-height: 0;
-    background: var(--sakuban-desk);
-    outline: none;
+    --sakuban-paper-near: color-mix(in oklab, var(--sakuban-paper) 68%, var(--sakuban-desk));
+    --sakuban-paper-far: color-mix(in oklab, var(--sakuban-paper) 34%, var(--sakuban-desk));
   }
 
   [data-sakuban="trail-strip"] {
@@ -44,235 +36,37 @@
   }
 
   [data-sakuban="canvas"] {
-    position: relative;
-    display: flex;
-    flex: 1;
-    min-width: 0;
-    min-height: 0;
-    gap: 0.75rem;
-    overflow-x: auto;
-    overflow-y: hidden;
+    --sakuban-column: clamp(16rem, 33.333%, 24rem);
   }
 
+  /* Room for the first and the last column to reach the middle. */
   [data-sakuban="canvas"]::before,
   [data-sakuban="canvas"]::after {
     content: "";
-    flex: 0 0 calc(50% - var(--sakuban-col-w) / 2);
+    flex: 0 0 calc(50% - var(--sakuban-column) / 2);
   }
 
-  [data-sakuban="col"] {
-    position: relative;
-    flex: 0 0 var(--sakuban-col-w);
-    width: var(--sakuban-col-w);
-    height: 100%;
-    padding-block: 44vh;
-    overflow-x: hidden;
-    overflow-y: auto;
+  [data-sakuban="column"] {
+    width: var(--sakuban-column);
     scrollbar-width: none;
-    overscroll-behavior: contain;
   }
 
-  [data-sakuban="col"]::-webkit-scrollbar {
+  [data-sakuban="column"]::-webkit-scrollbar {
     display: none;
   }
 
-  [data-sakuban="group"] {
-    margin-bottom: 10px;
+  /* Not padding: a sticky foot would stop at its edge, in the middle of the card. */
+  [data-sakuban="column"]::before,
+  [data-sakuban="column"]::after {
+    content: "";
+    display: block;
+    height: 46vh;
   }
 
-  [data-sakuban="group-label"] {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 0.5rem;
-    padding: 0 4px 4px;
-    font-family: var(--font-mono);
-    font-size: 11px;
-    letter-spacing: 0.02em;
-    color: var(--muted-foreground);
-  }
-
-  [data-sakuban="card-wrap"] {
-    position: relative;
-  }
-
-  [data-sakuban="card"] {
-    position: relative;
-    margin-top: 1px;
-    padding: 0.8rem 1.15rem 0.9rem 1.25rem;
-    background: var(--sakuban-paper-far);
-    color: color-mix(in oklab, var(--foreground) 66%, transparent);
-    cursor: pointer;
-    overflow-wrap: break-word;
-    transition:
-      background-color 140ms,
-      color 140ms,
-      box-shadow 140ms,
-      opacity 140ms;
-  }
-
-  [data-sakuban="group"] > [data-sakuban="card-wrap"][data-first="true"] > [data-sakuban="card"] {
-    margin-top: 0;
-    border-top-left-radius: 0.5rem;
-    border-top-right-radius: 0.5rem;
-  }
-
-  [data-sakuban="group"] > [data-sakuban="card-wrap"][data-last="true"] > [data-sakuban="card"] {
-    border-bottom-left-radius: 0.5rem;
-    border-bottom-right-radius: 0.5rem;
-  }
-
-  [data-sakuban="card"][data-light="near"],
-  [data-sakuban="card"][data-light="lineage"] {
-    background: var(--sakuban-paper-near);
-    color: color-mix(in oklab, var(--foreground) 88%, transparent);
-  }
-
-  [data-sakuban="card"][data-light="within"] {
-    background: var(--sakuban-paper);
-    color: var(--foreground);
-  }
-
-  [data-sakuban="card"][data-light="selected"] {
-    z-index: 2;
-    background: var(--sakuban-paper);
-    color: var(--foreground);
-    border-radius: 0.5rem;
-    box-shadow:
-      inset 0 0 0 1.5px var(--primary),
-      0 8px 24px -14px rgb(0 0 0 / 0.28);
-    cursor: default;
-  }
-
-  [data-sakuban="card"][data-light="far"]:hover {
-    background: var(--sakuban-paper-near);
-    color: color-mix(in oklab, var(--foreground) 90%, transparent);
-  }
-
-  [data-sakuban="card"][data-light="near"]:hover,
-  [data-sakuban="card"][data-light="lineage"]:hover {
-    background: var(--sakuban-paper);
-    color: var(--foreground);
-  }
-
-  [data-sakuban="card"][data-dim="true"] {
-    opacity: 0.24;
-  }
-
-  [data-sakuban="card"][data-dim="true"]:hover {
-    opacity: 0.6;
-  }
-
-  [data-sakuban="card"][data-preamble="true"] {
-    cursor: default;
-    font-style: italic;
-  }
-
-  [data-sakuban="card-add"] {
-    position: absolute;
-    z-index: 4;
-    left: 50%;
-    margin-left: -10px;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    width: 20px;
-    height: 20px;
-    border-radius: 9999px;
-    background: var(--primary);
-    color: var(--primary-foreground);
-    box-shadow: 0 1px 4px rgb(0 0 0 / 0.18);
-    transition: transform 120ms;
-  }
-
-  [data-sakuban="card-add"]:hover {
-    transform: scale(1.12);
-  }
-
-  [data-sakuban="card-add"][data-position="above"] {
-    top: -10px;
-  }
-
-  [data-sakuban="card-add"][data-position="below"] {
-    bottom: -10px;
-  }
-
-  [data-sakuban="slot"] {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 0.45rem;
-    width: 100%;
-    min-height: 44px;
-    padding: 0.65rem 1.1rem;
-    border: 1px dashed color-mix(in oklab, var(--muted-foreground) 45%, transparent);
-    border-radius: 0.5rem;
-    background: transparent;
-    color: var(--muted-foreground);
-    font-size: 12.5px;
-    text-align: left;
-    transition:
-      background-color 120ms,
-      color 120ms,
-      border-color 120ms;
-  }
-
-  [data-sakuban="slot"]:hover {
-    background: color-mix(in oklab, var(--card) 55%, transparent);
-    color: var(--foreground);
-    border-color: color-mix(in oklab, var(--primary) 50%, transparent);
-  }
-
-  [data-sakuban="group"] > [data-sakuban="card-wrap"] + [data-sakuban="slot"] {
-    margin-top: 6px;
-  }
-
-  [data-sakuban="card-grip"] {
-    position: absolute;
-    left: 4px;
-    top: 0.9rem;
-    cursor: grab;
-    color: var(--muted-foreground);
-    opacity: 0;
-    transition: opacity 120ms;
-  }
-
-  [data-sakuban="card"]:hover [data-sakuban="card-grip"],
-  [data-sakuban="card"][data-light="selected"] [data-sakuban="card-grip"] {
-    opacity: 0.45;
-  }
-
-  [data-sakuban="card-grip"]:hover {
-    opacity: 0.9 !important;
-  }
-
-  [data-sakuban="status-dot"] {
-    display: inline-block;
-    width: 7px;
-    height: 7px;
-    border-radius: 9999px;
-    flex-shrink: 0;
-  }
-
-  [data-sakuban="status-dot"][data-status="draft"] {
-    background: transparent;
-    box-shadow: inset 0 0 0 1.5px var(--muted-foreground);
-  }
-
-  [data-sakuban="status-dot"][data-status="ready"] {
-    background: var(--info, #3b82f6);
-  }
-
-  [data-sakuban="status-dot"][data-status="in-progress"] {
-    background: var(--warning, #d97706);
-  }
-
-  [data-sakuban="status-dot"][data-status="done"] {
-    background: var(--success, #16a34a);
-  }
-
-  [data-sakuban="status-dot"][data-status="blocked"] {
-    background: var(--destructive, #dc2626);
+  @media (width < 40rem) {
+    [data-sakuban="canvas"] {
+      --sakuban-column: 86%;
+    }
   }
 
   [data-sakuban="prose"] {
@@ -287,17 +81,17 @@
   }
 
   [data-sakuban="prose"] > * + * {
-    margin-top: 0.7em;
+    margin-top: 0.65em;
   }
 
   [data-sakuban="prose"] ul {
     list-style: disc;
-    padding-left: 1.25rem;
+    padding-inline-start: 1.25rem;
   }
 
   [data-sakuban="prose"] ol {
     list-style: decimal;
-    padding-left: 1.25rem;
+    padding-inline-start: 1.25rem;
   }
 
   [data-sakuban="prose"] li + li {
@@ -313,9 +107,8 @@
   }
 
   [data-sakuban="prose"] blockquote {
-    border-left: 2px solid color-mix(in oklab, currentColor 24%, transparent);
-    padding-left: 0.75rem;
-    opacity: 0.88;
+    border-inline-start: 2px solid color-mix(in oklab, currentColor 24%, transparent);
+    padding-inline-start: 0.75rem;
   }
 
   [data-sakuban="prose"] :not(pre) > code {
@@ -329,12 +122,11 @@
   [data-sakuban="prose"] pre {
     overflow-x: auto;
     padding: 0.6rem 0.75rem;
-    border-radius: 0.375rem;
     border: 1px solid color-mix(in oklab, currentColor 13%, transparent);
+    border-radius: 0.375rem;
     background: color-mix(in oklab, currentColor 5%, transparent);
     font-family: var(--font-mono);
-    font-size: 0.76rem;
-    line-height: 1.5;
+    font-size: 0.86em;
   }
 
   [data-sakuban="prose"] pre > code {
@@ -348,28 +140,24 @@
     overflow-x: auto;
   }
 
-  [data-sakuban="prose"] [data-sakuban="prose-table"] table {
+  [data-sakuban="prose"] table {
     width: 100%;
     border-collapse: collapse;
-    font-size: 0.78rem;
-    line-height: 1.45;
   }
 
-  [data-sakuban="prose"] [data-sakuban="prose-table"] th {
-    padding: 0.35rem 0.5rem 0.35rem 0;
-    border-bottom: 1px solid color-mix(in oklab, currentColor 16%, transparent);
-    text-align: left;
-    font-size: 0.68rem;
-    font-weight: 600;
-    letter-spacing: 0.04em;
-    text-transform: uppercase;
-    opacity: 0.72;
-  }
-
-  [data-sakuban="prose"] [data-sakuban="prose-table"] td {
-    padding: 0.4rem 0.5rem 0.4rem 0;
-    border-bottom: 1px solid color-mix(in oklab, currentColor 8%, transparent);
+  [data-sakuban="prose"] :is(th, td) {
+    padding-block: 0.4rem;
+    padding-inline: 0 0.75rem;
+    border-bottom: 1px solid color-mix(in oklab, currentColor 12%, transparent);
+    text-align: start;
     vertical-align: top;
+    /* The "anywhere" around it would let the table squeeze a column to single letters. */
+    overflow-wrap: break-word;
+  }
+
+  [data-sakuban="prose"] th {
+    font-size: 0.86em;
+    font-weight: 600;
   }
 
   [data-sakuban="prose"] a[data-sakuban="link"] {

@@ -9,7 +9,9 @@ import { useState } from "react";
 
 import { Badge } from "~/components/ui/badge";
 import { Button } from "~/components/ui/button";
+import { SakubanMarkdown } from "./SakubanMarkdown";
 import { SakubanProposalReview } from "./SakubanProposalReview";
+import { SakubanRunMetrics } from "./SakubanRunTelemetry";
 
 export interface SakubanCompareViewProps {
   readonly environmentId: EnvironmentId;
@@ -19,6 +21,7 @@ export interface SakubanCompareViewProps {
   readonly section: Section;
   readonly threads: ReadonlyArray<EnvironmentThreadShell>;
   readonly onOpenThread: (threadId: ThreadId) => void;
+  readonly onSelectSection?: ((ref: string) => void) | undefined;
   readonly onProposalApplied?: (() => void) | undefined;
 }
 
@@ -30,6 +33,7 @@ export function SakubanCompareView({
   section,
   threads,
   onOpenThread,
+  onSelectSection,
   onProposalApplied,
 }: SakubanCompareViewProps) {
   const [openProposalThreadIds, setOpenProposalThreadIds] = useState<ReadonlySet<string>>(
@@ -55,9 +59,19 @@ export function SakubanCompareView({
           <span className="font-mono text-2xs text-muted-foreground">{section.ref}</span>
           <h2 className="text-base font-semibold text-foreground">{section.title}</h2>
         </div>
-        <div className="whitespace-pre-wrap text-xs leading-relaxed text-foreground/85">
-          {section.body.trim() || <T>No prose yet.</T>}
-        </div>
+        {section.body.trim() ? (
+          <SakubanMarkdown
+            text={section.body}
+            workspace={workspace}
+            chapterKey={section.chapterKey}
+            onSelectSection={onSelectSection ?? (() => {})}
+            className="text-xs leading-relaxed text-foreground/85"
+          />
+        ) : (
+          <div className="text-xs text-muted-foreground">
+            <T>No prose yet.</T>
+          </div>
+        )}
       </aside>
 
       <div className="flex min-w-0 flex-1 divide-x divide-border overflow-x-auto">
@@ -97,6 +111,7 @@ export function SakubanCompareView({
                         </Badge>
                       ) : null}
                     </div>
+                    <SakubanRunMetrics thread={thread} variant="detailed" />
                   </div>
                   <Button size="xs" variant="outline" onClick={() => onOpenThread(thread.id)}>
                     <T>Open chat</T>
