@@ -1,0 +1,135 @@
+import { isSpecThreadDrifted, isSpecThreadSteered } from "@t3tools/client-runtime/sakuban";
+import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
+import { resolveThreadListRowStatus } from "@t3tools/client-runtime/state/thread-status";
+import type { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { Section, SpecFileData, SpecWorkspace } from "@t3tools/shared/sakuban";
+import { T } from "gt-react";
+import { ArrowUpRightIcon, FileDiffIcon } from "lucide-react";
+import { useState } from "react";
+
+import { Badge } from "~/components/ui/badge";
+import { Button } from "~/components/ui/button";
+import { SakubanProposalReview } from "./SakubanProposalReview";
+
+export interface SakubanCompareViewProps {
+  readonly environmentId: EnvironmentId;
+  readonly projectId: ProjectId;
+  readonly workspace: SpecWorkspace;
+  readonly files: ReadonlyArray<SpecFileData>;
+  readonly section: Section;
+  readonly threads: ReadonlyArray<EnvironmentThreadShell>;
+  readonly onOpenThread: (threadId: ThreadId) => void;
+  readonly onProposalApplied?: (() => void) | undefined;
+}
+
+export function SakubanCompareView({
+  environmentId,
+  projectId,
+  workspace,
+  files,
+  section,
+  threads,
+  onOpenThread,
+  onProposalApplied,
+}: SakubanCompareViewProps) {
+  const [openProposalThreadIds, setOpenProposalThreadIds] = useState<ReadonlySet<string>>(
+    new Set(),
+  );
+
+  const toggleProposals = (threadId: string) => {
+    setOpenProposalThreadIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(threadId)) {
+        next.delete(threadId);
+      } else {
+        next.add(threadId);
+      }
+      return next;
+    });
+  };
+
+  return (
+    <div className="flex h-full min-h-0 divide-x divide-border overflow-hidden">
+      <aside className="flex w-80 shrink-0 flex-col gap-3 overflow-y-auto bg-background/60 p-4">
+        <div className="flex flex-col gap-1">
+          <span className="font-mono text-2xs text-muted-foreground">{section.ref}</span>
+          <h2 className="text-base font-semibold text-foreground">{section.title}</h2>
+        </div>
+        <div className="whitespace-pre-wrap text-xs leading-relaxed text-foreground/85">
+          {section.body.trim() || <T>No prose yet.</T>}
+        </div>
+      </aside>
+
+      <div className="flex min-w-0 flex-1 divide-x divide-border overflow-x-auto">
+        {threads.length === 0 ? (
+          <div className="flex flex-1 items-center justify-center p-8 text-sm text-muted-foreground">
+            <T>Select two or more threads on this section to compare runs side-by-side.</T>
+          </div>
+        ) : (
+          threads.map((thread) => {
+            const status = resolveThreadListRowStatus(thread);
+            const steered = isSpecThreadSteered(thread);
+            const drifted = isSpecThreadDrifted(thread, workspace);
+            const showingProposals = openProposalThreadIds.has(thread.id);
+
+            return (
+              <div
+                key={thread.id}
+                className="flex min-w-72 flex-1 flex-col gap-3 overflow-y-auto p-4"
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <div className="flex min-w-0 flex-col gap-1">
+                    <span className="truncate text-sm font-semibold text-foreground">
+                      {thread.modelSelection.model}
+                    </span>
+                    <div className="flex flex-wrap items-center gap-1">
+                      <Badge size="sm" variant="secondary">
+                        {status}
+                      </Badge>
+                      {steered ? (
+                        <Badge size="sm" variant="info">
+                          <T>Steered</T>
+                        </Badge>
+                      ) : null}
+                      {drifted ? (
+                        <Badge size="sm" variant="warning">
+                          <T>Spec changed</T>
+                        </Badge>
+                      ) : null}
+                    </div>
+                  </div>
+                  <Button size="xs" variant="outline" onClick={() => onOpenThread(thread.id)}>
+                    <T>Open chat</T>
+                    <ArrowUpRightIcon />
+                  </Button>
+                </div>
+
+                <div className="rounded-lg border border-border/70 bg-card p-3 text-xs leading-relaxed text-foreground/90">
+                  {thread.title || <T>Waiting for assistant output…</T>}
+                </div>
+
+                <div className="flex flex-col gap-2">
+                  <div>
+                    <Button size="xs" variant="ghost" onClick={() => toggleProposals(thread.id)}>
+                      <FileDiffIcon />
+                      {showingProposals ? <T>Hide spec proposals</T> : <T>Review spec proposals</T>}
+                    </Button>
+                  </div>
+                  {showingProposals ? (
+                    <SakubanProposalReview
+                      environmentId={environmentId}
+                      projectId={projectId}
+                      threadId={thread.id}
+                      currentFiles={files}
+                      onApplied={onProposalApplied}
+                    />
+                  ) : null}
+                </div>
+              </div>
+            );
+          })
+        )}
+      </div>
+    </div>
+  );
+}

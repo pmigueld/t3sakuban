@@ -1,0 +1,268 @@
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import { describe, expect, it } from "@effect/vitest";
+import { ProjectId } from "@t3tools/contracts/baseSchemas";
+import type { Project } from "@t3tools/contracts/project";
+import * as SecureRandom from "effect/crypto/SecureRandom";
+import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
+import * as FileSystem from "effect/FileSystem";
+import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
+import * as Path from "effect/Path";
+
+import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
+import * as ProcessRunner from "../processRunner.ts";
+import * as ProjectService from "../project/ProjectService.ts";
+import * as SakubanService from "./SakubanService.ts";
+
+const TEST_GIT_ENV: NodeJS.ProcessEnv = {
+  GIT_AUTHOR_NAME: "Test Author",
+  GIT_AUTHOR_EMAIL: "test@local",
+  GIT_COMMITTER_NAME: "Test Author",
+  GIT_COMMITTER_EMAIL: "test@local",
+};
+
+const runGit = Effect.fn("SakubanService.test.runGit")(function* (
+  cwd: string,
+  args: ReadonlyArray<string>,
+) {
+  const runner = yield* ProcessRunner.ProcessRunner;
+  const out = yield* runner.run({
+    command: "git",
+    args,
+    cwd,
+    env: TEST_GIT_ENV,
+    timeout: "30 seconds",
+  });
+  return out.stdout.trim();
+});
+
+const createTempGitRepo = Effect.fn("SakubanService.test.createTempGitRepo")(function* () {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const dir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-sakuban-test-" });
+  yield* runGit(dir, ["init", "-b", "main"]);
+  yield* fs.writeFileString(path.join(dir, "README.md"), "# Test Repo\n");
+  yield* runGit(dir, ["add", "README.md"]);
+  yield* runGit(dir, ["commit", "-m", "initial commit"]);
+  return dir;
+});
+
+function makeSakubanLayer(projectId: ProjectId, workspaceRoot: string) {
+  const project = {
+    id: projectId,
+    title: "Test Project",
+    workspaceRoot,
+  } as Project;
+
+  const projectLayer = Layer.succeed(ProjectService.ProjectService, {
+    getById: (id: ProjectId) =>
+      Effect.succeed(id === projectId ? Option.some(project) : Option.none()),
+  } as unknown as ProjectService.ProjectService["Service"]);
+
+  const threadLayer = Layer.succeed(ThreadManagementService.ThreadManagementService, {
+    getThreadShell: () => Effect.succeed(null),
+  } as unknown as ThreadManagementService.ThreadManagementService["Service"]);
+
+  return SakubanService.layer.pipe(Layer.provide(projectLayer), Layer.provide(threadLayer));
+}
+
+let randomDraws = 0;
+const BaseTestLayer = Layer.mergeAll(
+  ProcessRunner.layer.pipe(Layer.provideMerge(NodeServices.layer)),
+  Layer.succeed(
+    SecureRandom.SecureRandom,
+    SecureRandom.make((size) => new Uint8Array(size).fill(++randomDraws)),
+  ),
+);
+
+describe("SakubanService", () => {
+  it.effect("returns empty files array when spec/ does not exist", () =>
+    Effect.gen(function* () {
+      const repo = yield* createTempGitRepo();
+      const projectId = ProjectId.make("proj-empty");
+      const snapshot = yield* SakubanService.SakubanService.pipe(
+        Effect.flatMap((sakuban) => sakuban.getWorkspace({ projectId })),
+        Effect.provide(makeSakubanLayer(projectId, repo)),
+      );
+      expect(snapshot.specDir).toBe("spec");
+      expect(snapshot.hasGit).toBe(true);
+      expect(snapshot.git?.branch).toBe("main");
+      expect(snapshot.files).toEqual([]);
+    }).pipe(Effect.provide(BaseTestLayer)),
+  );
+
+  it.effect("supports writeChapter create, optimistic update, and conflict on stale baseHash", () =>
+    Effect.gen(function* () {
+      const repo = yield* createTempGitRepo();
+      const projectId = ProjectId.make("proj-write");
+      const result = yield* Effect.gen(function* () {
+        const sakuban = yield* SakubanService.SakubanService;
+        const created = yield* sakuban.writeChapter({
+          projectId,
+          path: "01-intro.md",
+          content: "# Intro\n\nHello world.\n",
+          baseHash: null,
+        });
+        if (created.status !== "ok") return yield* Effect.die("expected ok");
+
+        const updated = yield* sakuban.writeChapter({
+          projectId,
+          path: "01-intro.md",
+          content: "# Intro\n\nUpdated body.\n",
+          baseHash: created.file.hash,
+        });
+        if (updated.status !== "ok") return yield* Effect.die("expected ok");
+
+        const conflict = yield* sakuban.writeChapter({
+          projectId,
+          path: "01-intro.md",
+          content: "# Intro\n\nStale write.\n",
+          baseHash: created.file.hash,
+        });
+        return { created, updated, conflict };
+      }).pipe(Effect.provide(makeSakubanLayer(projectId, repo)));
+
+      expect(result.created.status).toBe("ok");
+      expect(result.updated.status).toBe("ok");
+      expect(result.conflict.status).toBe("conflict");
+      if (result.conflict.status === "conflict") {
+        expect(result.conflict.current?.hash).toBe(result.updated.file.hash);
+      }
+    }).pipe(Effect.provide(BaseTestLayer)),
+  );
+
+  it.effect("refuses path traversal and hidden chapter paths", () =>
+    Effect.gen(function* () {
+      const repo = yield* createTempGitRepo();
+      const projectId = ProjectId.make("proj-traversal");
+      const exits = yield* Effect.gen(function* () {
+        const sakuban = yield* SakubanService.SakubanService;
+        const traversal = yield* Effect.exit(
+          sakuban.writeChapter({
+            projectId,
+            path: "../evil.md",
+            content: "# Evil\n",
+            baseHash: null,
+          }),
+        );
+        const hidden = yield* Effect.exit(
+          sakuban.writeChapter({
+            projectId,
+            path: ".hidden.md",
+            content: "# Hidden\n",
+            baseHash: null,
+          }),
+        );
+        return { traversal, hidden };
+      }).pipe(Effect.provide(makeSakubanLayer(projectId, repo)));
+
+      expect(Exit.isFailure(exits.traversal)).toBe(true);
+      expect(Exit.isFailure(exits.hidden)).toBe(true);
+    }).pipe(Effect.provide(BaseTestLayer)),
+  );
+
+  it.effect("renameChapter rewrites wikilinks across sibling chapters", () =>
+    Effect.gen(function* () {
+      const repo = yield* createTempGitRepo();
+      const projectId = ProjectId.make("proj-rename");
+      const renamed = yield* Effect.gen(function* () {
+        const sakuban = yield* SakubanService.SakubanService;
+        yield* sakuban.writeChapter({
+          projectId,
+          path: "01-auth.md",
+          content: "# Auth\n\n## Login\n\nDetails.\n",
+          baseHash: null,
+        });
+        yield* sakuban.writeChapter({
+          projectId,
+          path: "02-api.md",
+          content: "# API\n\nSee [[01-auth#login]] for auth details.\n",
+          baseHash: null,
+        });
+        return yield* sakuban.renameChapter({
+          projectId,
+          fromPath: "01-auth.md",
+          toPath: "01-identity.md",
+        });
+      }).pipe(Effect.provide(makeSakubanLayer(projectId, repo)));
+
+      expect(renamed.rewrittenPaths).toEqual(["02-api.md"]);
+      const apiFile = renamed.files.find((f) => f.path === "02-api.md");
+      expect(apiFile?.content).toContain("[[01-identity#login]]");
+    }).pipe(Effect.provide(BaseTestLayer)),
+  );
+
+  it.effect(
+    "prepareLaunch creates a hidden snapshot commit for dirty spec without touching real git status",
+    () =>
+      Effect.gen(function* () {
+        const repo = yield* createTempGitRepo();
+        const projectId = ProjectId.make("proj-launch");
+        const launch = yield* Effect.gen(function* () {
+          const sakuban = yield* SakubanService.SakubanService;
+          yield* sakuban.writeChapter({
+            projectId,
+            path: "01-core.md",
+            content: "# Core\n\n## Engine\n\nBuild the engine.\n",
+            baseHash: null,
+          });
+          return yield* sakuban.prepareLaunch({
+            projectId,
+            sectionRef: "01-core#engine",
+            scope: "slice",
+          });
+        }).pipe(Effect.provide(makeSakubanLayer(projectId, repo)));
+
+        expect(launch.snapshotRef).toMatch(/^refs\/t3\/sakuban-snapshots\//);
+        expect(launch.baseRef).toBe(launch.snapshotRef);
+        expect(launch.baseCommit).toBeTruthy();
+
+        const snapshotContent = yield* runGit(repo, [
+          "show",
+          `${launch.baseCommit}:spec/01-core.md`,
+        ]);
+        expect(snapshotContent).toContain("Build the engine.");
+
+        const status = yield* runGit(repo, ["status", "--porcelain", "-uall"]);
+        expect(status).toContain("?? spec/01-core.md");
+      }).pipe(Effect.provide(BaseTestLayer)),
+  );
+
+  it.effect("checkpoint commits only spec/ files", () =>
+    Effect.gen(function* () {
+      const repo = yield* createTempGitRepo();
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const projectId = ProjectId.make("proj-checkpoint");
+      yield* fs.writeFileString(path.join(repo, "untracked-code.ts"), "export const x = 1;\n");
+
+      const checkpointed = yield* Effect.gen(function* () {
+        const sakuban = yield* SakubanService.SakubanService;
+        yield* sakuban.writeChapter({
+          projectId,
+          path: "01-plan.md",
+          content: "# Plan\n\nCheckpoint me.\n",
+          baseHash: null,
+        });
+        return yield* sakuban.checkpoint({
+          projectId,
+          message: "spec: add plan",
+        });
+      }).pipe(Effect.provide(makeSakubanLayer(projectId, repo)));
+
+      expect(checkpointed.subject).toBe("spec: add plan");
+      const committedFiles = yield* runGit(repo, [
+        "diff-tree",
+        "--no-commit-id",
+        "--name-only",
+        "-r",
+        checkpointed.sha,
+      ]);
+      expect(committedFiles).toBe("spec/01-plan.md");
+
+      const status = yield* runGit(repo, ["status", "--porcelain"]);
+      expect(status).toContain("?? untracked-code.ts");
+    }).pipe(Effect.provide(BaseTestLayer)),
+  );
+});

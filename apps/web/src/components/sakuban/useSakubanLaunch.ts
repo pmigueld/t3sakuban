@@ -1,0 +1,147 @@
+import {
+  CommandId,
+  GitRefName,
+  TrimmedNonEmptyString,
+  type EnvironmentId,
+  type ProjectId,
+  type ThreadId,
+} from "@t3tools/contracts/baseSchemas";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import type { ProviderInteractionMode, RuntimeMode } from "@t3tools/contracts/providerPolicy";
+import type { SakubanPrepareLaunchResult, SakubanRunScope } from "@t3tools/contracts/sakuban";
+import { part, plural, useGT } from "gt-react";
+import { useState } from "react";
+
+import { toastManager } from "~/components/ui/toast";
+import { randomUUID } from "~/lib/utils";
+import { sakubanEnvironment } from "~/state/sakuban";
+import { useAtomCommand } from "~/state/use-atom-command";
+
+export interface UseSakubanLaunchInput {
+  readonly environmentId: EnvironmentId | null;
+  readonly projectId: ProjectId | null;
+}
+
+export interface SakubanLaunchRequest {
+  readonly sectionRef: string;
+  readonly scope: SakubanRunScope;
+  readonly models: ReadonlyArray<ModelSelection>;
+  readonly runtimeMode?: RuntimeMode;
+  readonly interactionMode?: ProviderInteractionMode;
+}
+
+export interface SakubanLaunchResult {
+  readonly createdThreadIds: ReadonlyArray<ThreadId>;
+  readonly failedCount: number;
+  readonly prepared: SakubanPrepareLaunchResult | null;
+}
+
+export function useSakubanLaunch(input: UseSakubanLaunchInput) {
+  const gt = useGT();
+  const { environmentId, projectId } = input;
+  const prepareLaunchCmd = useAtomCommand(sakubanEnvironment.prepareLaunch);
+  const launchThreadCmd = useAtomCommand(sakubanEnvironment.launchThread);
+  const [launching, setLaunching] = useState(false);
+
+  const launch = async (request: SakubanLaunchRequest): Promise<SakubanLaunchResult> => {
+    if (environmentId === null || projectId === null || request.models.length === 0) {
+      return { createdThreadIds: [], failedCount: 0, prepared: null };
+    }
+
+    setLaunching(true);
+    const preparedResult = await prepareLaunchCmd({
+      environmentId,
+      input: {
+        projectId,
+        sectionRef: TrimmedNonEmptyString.make(request.sectionRef),
+        scope: request.scope,
+      },
+    });
+
+    if (preparedResult._tag === "Failure") {
+      setLaunching(false);
+      return { createdThreadIds: [], failedCount: request.models.length, prepared: null };
+    }
+
+    const prepared = preparedResult.value;
+    const workspaceStrategy =
+      prepared.baseRef !== null
+        ? {
+            type: "worktree" as const,
+            baseRef: GitRefName.make(prepared.baseRef),
+            startFromOrigin: false,
+          }
+        : { type: "root" as const };
+
+    const specOrigin = {
+      sectionRef: prepared.sectionRef,
+      ...(prepared.sectionTitle
+        ? { sectionTitle: TrimmedNonEmptyString.make(prepared.sectionTitle) }
+        : {}),
+      scope: prepared.scope,
+      revision: prepared.revision,
+      baseCommit: prepared.baseCommit,
+    };
+
+    const title = prepared.sectionTitle || prepared.sectionRef;
+    const runtimeMode = request.runtimeMode ?? "full-access";
+    const interactionMode = request.interactionMode ?? "default";
+
+    const settled = await Promise.all(
+      request.models.map((modelSelection) =>
+        launchThreadCmd({
+          environmentId,
+          input: {
+            commandId: CommandId.make(randomUUID()),
+            projectId,
+            title,
+            modelSelection,
+            runtimeMode,
+            interactionMode,
+            workspaceStrategy,
+            specOrigin,
+            initialMessage: {
+              text: prepared.promptText,
+              attachments: [],
+            },
+          },
+        }),
+      ),
+    );
+
+    setLaunching(false);
+
+    const createdThreadIds: ThreadId[] = [];
+    let failedCount = 0;
+    for (const outcome of settled) {
+      if (outcome._tag === "Success") {
+        createdThreadIds.push(outcome.value.threadId);
+      } else {
+        failedCount += 1;
+      }
+    }
+
+    if (createdThreadIds.length > 0) {
+      const count = createdThreadIds.length;
+      toastManager.add({
+        title: gt`Started ${plural({ count }, { one: part`${{ count }} worktree`, other: part`${{ count }} worktrees` })}`,
+        description:
+          failedCount > 0 ? gt`${{ title }} (${{ failedCount }} failed to start)` : title,
+        type: failedCount > 0 ? "warning" : "success",
+      });
+    } else if (failedCount > 0) {
+      toastManager.add({
+        title: gt`Failed to start spec run`,
+        description: gt`Could not launch ${plural({ count: failedCount }, { one: part`${{ count: failedCount }} thread`, other: part`${{ count: failedCount }} threads` })}.`,
+        type: "error",
+      });
+    }
+
+    return { createdThreadIds, failedCount, prepared };
+  };
+
+  return {
+    launch,
+    launching,
+  };
+}
