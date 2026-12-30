@@ -7,6 +7,7 @@ import { Button } from "~/components/ui/button";
 export interface SakubanEmptySpecCardProps {
   readonly specDir?: string | null;
   readonly saving?: boolean;
+  readonly canWrite?: boolean;
   readonly onCreateFirstChapter: (title: string, body: string) => void | Promise<unknown>;
   readonly onDraftFromCodebase?: () => void;
 }
@@ -23,6 +24,7 @@ function previewSlug(title: string): string {
 export function SakubanEmptySpecCard({
   specDir,
   saving = false,
+  canWrite = true,
   onCreateFirstChapter,
   onDraftFromCodebase,
 }: SakubanEmptySpecCardProps) {
@@ -70,6 +72,7 @@ export function SakubanEmptySpecCard({
             id="sakuban-first-title"
             type="text"
             value={title}
+            disabled={saving || !canWrite}
             onChange={(event) => setTitle(event.target.value)}
             placeholder={gt`Overview`}
             className="w-full rounded-md border border-input bg-background px-3 py-1.5 text-sm text-foreground outline-none focus:border-ring focus:ring-2 focus:ring-ring/20 focus:ring-inset"
@@ -83,12 +86,19 @@ export function SakubanEmptySpecCard({
           <textarea
             id="sakuban-first-body"
             value={body}
+            disabled={saving || !canWrite}
             onChange={(event) => setBody(event.target.value)}
             placeholder={gt`Goals, constraints, or architecture summary…`}
             rows={4}
             className="w-full resize-none rounded-md border border-input bg-background px-3 py-2 font-mono text-xs leading-relaxed text-foreground outline-none focus:border-ring focus:ring-2 focus:ring-ring/20 focus:ring-inset"
           />
         </div>
+
+        {!canWrite ? (
+          <p className="text-xs text-muted-foreground">
+            <T>Read-only access: you cannot create spec files on this environment.</T>
+          </p>
+        ) : null}
 
         <div className="flex items-center justify-between gap-2 pt-1">
           {onDraftFromCodebase ? (
@@ -99,7 +109,7 @@ export function SakubanEmptySpecCard({
           ) : (
             <span />
           )}
-          <Button size="sm" variant="default" onClick={handleSubmit} disabled={saving}>
+          <Button size="sm" variant="default" onClick={handleSubmit} disabled={saving || !canWrite}>
             {saving ? <T>Creating…</T> : <T>Create first chapter</T>}
           </Button>
         </div>

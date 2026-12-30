@@ -1,4 +1,3 @@
-import { useAtomValue } from "@effect/atom-react";
 import { isSpecThreadDrifted, isSpecThreadSteered } from "@t3tools/client-runtime/sakuban";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
 import type { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
@@ -9,7 +8,7 @@ import { useState } from "react";
 
 import { Badge } from "~/components/ui/badge";
 import { Button } from "~/components/ui/button";
-import { sakubanThreadTelemetryAtom } from "~/state/sakuban";
+import { useSakubanThreadTelemetry } from "~/state/sakuban";
 import { SakubanMarkdown } from "./SakubanMarkdown";
 import { SakubanProposalReview } from "./SakubanProposalReview";
 import { SakubanRunMetrics } from "./SakubanRunTelemetry";
@@ -41,7 +40,7 @@ export function SakubanCompareView({
   const [openProposalThreadIds, setOpenProposalThreadIds] = useState<ReadonlySet<string>>(
     new Set(),
   );
-  const telemetryById = useAtomValue(sakubanThreadTelemetryAtom(environmentId, projectId, threads));
+  const telemetryById = useSakubanThreadTelemetry(environmentId, projectId, threads, true);
 
   const toggleProposals = (threadId: string) => {
     setOpenProposalThreadIds((prev) => {

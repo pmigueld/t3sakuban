@@ -117,6 +117,7 @@ export function SakubanSectionEditor({
   };
 
   const handleTitleKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
+    if (saving) return;
     if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
       event.preventDefault();
       void onSave(title, body);
@@ -134,6 +135,7 @@ export function SakubanSectionEditor({
   };
 
   const handleBodyKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (saving) return;
     if (suggestions.length > 0) {
       if (event.key === "ArrowDown") {
         event.preventDefault();
@@ -175,6 +177,7 @@ export function SakubanSectionEditor({
         ref={titleRef}
         type="text"
         value={title}
+        disabled={saving}
         onChange={(event) => {
           setTitle(event.target.value);
           setConfirmDiscard(false);
@@ -187,6 +190,7 @@ export function SakubanSectionEditor({
         <textarea
           ref={bodyRef}
           value={body}
+          disabled={saving}
           onChange={(event) => {
             setBody(event.target.value);
             setCursorPos(event.target.selectionStart ?? event.target.value.length);

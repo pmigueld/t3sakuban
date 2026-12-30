@@ -4,7 +4,19 @@ export function isEditableTarget(target: EventTarget | null): boolean {
   if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || target.isContentEditable) {
     return true;
   }
-  return target.closest('[role="dialog"], [role="menu"], [role="listbox"]') !== null;
+  if (
+    target.closest('[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"]') !==
+    null
+  ) {
+    return true;
+  }
+  if (
+    target === target.ownerDocument.body &&
+    target.ownerDocument.querySelector('[role="dialog"], [role="alertdialog"]') !== null
+  ) {
+    return true;
+  }
+  return false;
 }
 
 /** Enter or Space on a focused button or link, which activates it. */

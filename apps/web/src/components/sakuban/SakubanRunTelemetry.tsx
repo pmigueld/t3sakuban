@@ -133,35 +133,44 @@ export function SakubanRunMetrics({
   const gt = useGT();
   const locale = useFormattingLocale();
 
-  const useTelemetryTimes = thread.latestRun?.startedAt == null && telemetry?.startedAt != null;
+  const matchedTelemetry =
+    telemetry !== null &&
+    telemetry !== undefined &&
+    (thread.latestRun === null ||
+      telemetry.runId === null ||
+      telemetry.runId === thread.latestRun.runId)
+      ? telemetry
+      : null;
+
+  const useTelemetryTimes =
+    thread.latestRun?.startedAt == null && matchedTelemetry?.startedAt != null;
   const startedAt = useTelemetryTimes
-    ? telemetry.startedAt
+    ? matchedTelemetry.startedAt
     : (thread.latestRun?.startedAt ?? thread.runtime?.activityStartedAt ?? null);
   const completedAt = useTelemetryTimes
-    ? telemetry.completedAt
-    : (thread.latestRun?.completedAt ?? telemetry?.completedAt ?? null);
+    ? matchedTelemetry.completedAt
+    : (thread.latestRun?.completedAt ?? matchedTelemetry?.completedAt ?? null);
   const status = toElapsedStatus(thread.latestRun?.status ?? thread.runtime?.status ?? "completed");
   const hasRuntime = startedAt !== null;
 
   const hasValidUsage =
-    telemetry !== null &&
-    telemetry !== undefined &&
-    telemetry.usageStatus !== null &&
-    telemetry.usageStatus !== "unavailable";
+    matchedTelemetry !== null &&
+    matchedTelemetry.usageStatus !== null &&
+    matchedTelemetry.usageStatus !== "unavailable";
   const totalTokens = hasValidUsage
-    ? (telemetry.inputTokens ?? 0) + (telemetry.outputTokens ?? 0)
+    ? (matchedTelemetry.inputTokens ?? 0) + (matchedTelemetry.outputTokens ?? 0)
     : 0;
-  const isPartialUsage = hasValidUsage && telemetry.usageStatus === "partial";
+  const isPartialUsage = hasValidUsage && matchedTelemetry.usageStatus === "partial";
   const formattedTokens = totalTokens > 0 ? formatContextWindowTokens(totalTokens, locale) : null;
   const compactTokens =
     formattedTokens !== null ? (isPartialUsage ? `~${formattedTokens}` : formattedTokens) : null;
 
   const computeParts: Array<string> = [];
-  if (telemetry?.cpuCores !== null && telemetry?.cpuCores !== undefined) {
-    computeParts.push(gt`${{ cores: telemetry.cpuCores.toFixed(1) }} CPU`);
+  if (matchedTelemetry?.cpuCores !== null && matchedTelemetry?.cpuCores !== undefined) {
+    computeParts.push(gt`${{ cores: matchedTelemetry.cpuCores.toFixed(1) }} CPU`);
   }
-  if (telemetry?.memoryBytes !== null && telemetry?.memoryBytes !== undefined) {
-    computeParts.push(formatBytes(telemetry.memoryBytes));
+  if (matchedTelemetry?.memoryBytes !== null && matchedTelemetry?.memoryBytes !== undefined) {
+    computeParts.push(formatBytes(matchedTelemetry.memoryBytes));
   }
   const computeLabel = computeParts.length > 0 ? computeParts.join(" · ") : null;
 
@@ -198,14 +207,14 @@ export function SakubanRunMetrics({
                 <T>(partial)</T>
               </span>
             ) : null}
-            {telemetry?.inputTokens !== null &&
-            telemetry?.inputTokens !== undefined &&
-            telemetry.outputTokens !== null &&
-            telemetry.outputTokens !== undefined ? (
+            {matchedTelemetry?.inputTokens !== null &&
+            matchedTelemetry?.inputTokens !== undefined &&
+            matchedTelemetry.outputTokens !== null &&
+            matchedTelemetry.outputTokens !== undefined ? (
               <span className="ms-1 text-muted-foreground/80">
                 <T>
-                  (<Var>{formatContextWindowTokens(telemetry.inputTokens, locale)}</Var> in /{" "}
-                  <Var>{formatContextWindowTokens(telemetry.outputTokens, locale)}</Var> out)
+                  (<Var>{formatContextWindowTokens(matchedTelemetry.inputTokens, locale)}</Var> in /{" "}
+                  <Var>{formatContextWindowTokens(matchedTelemetry.outputTokens, locale)}</Var> out)
                 </T>
               </span>
             ) : null}

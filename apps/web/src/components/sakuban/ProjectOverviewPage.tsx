@@ -13,7 +13,7 @@ import {
   type RunScope,
   type Section,
 } from "@t3tools/shared/sakuban";
-import { useNavigate, useParams, useSearch } from "@tanstack/react-router";
+import { useBlocker, useNavigate, useParams, useSearch } from "@tanstack/react-router";
 import { T, Var, useGT } from "gt-react";
 import {
   ArrowLeftIcon,
@@ -41,6 +41,7 @@ import {
 import { Badge } from "~/components/ui/badge";
 import { Button } from "~/components/ui/button";
 import { SidebarInset, useSidebar } from "~/components/ui/sidebar";
+import { requestConfirmDialog } from "~/confirmDialog";
 import { isElectron } from "~/env";
 import { useNewThreadHandler } from "~/hooks/useHandleNewThread";
 import { useClientSettings } from "~/hooks/useSettings";
@@ -166,6 +167,8 @@ export function ProjectOverviewPage() {
   const [proposalsThreadId, setProposalsThreadId] = useState<ThreadId | null>(null);
   const [compareThreadIds, setCompareThreadIds] = useState<ReadonlyArray<ThreadId> | null>(null);
   const [pendingDiscardAction, setPendingDiscardAction] = useState<(() => void) | null>(null);
+  const [isEditorDirty, setIsEditorDirty] = useState(false);
+  const [lastWrittenUrl, setLastWrittenUrl] = useState<string | null>(null);
 
   const editingRef = editingState?.scopeKey === scopeKey ? editingState.ref : null;
   const launchRef = launchState?.scopeKey === scopeKey ? launchState.ref : null;
@@ -187,6 +190,24 @@ export function ProjectOverviewPage() {
   const editSessionRef = useRef(0);
   const isOnBoardRef = useRef(activeView === "board");
 
+  useBlocker({
+    shouldBlockFn: async () => {
+      if (editingRef === null || !editorDirtyRef.current) return false;
+      const discard = await (requestConfirmDialog(
+        gt`Discard unsaved edits? Your changes to this section will be lost.`,
+        { variant: "destructive" },
+      ) ?? Promise.resolve(false));
+      if (discard) {
+        editSessionRef.current += 1;
+        editorDirtyRef.current = false;
+        setIsEditorDirty(false);
+        setEditingRef(null);
+      }
+      return !discard;
+    },
+    enableBeforeUnload: () => isEditorDirty && editingRef !== null,
+  });
+
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- tracks whether the board is active so in-flight async mutations never navigate after leaving
   useEffect(() => {
     isOnBoardRef.current = activeView === "board";
@@ -198,7 +219,7 @@ export function ProjectOverviewPage() {
   const localRef =
     localSelection !== null &&
     localSelection.scopeKey === scopeKey &&
-    localSelection.urlRef === urlRef
+    (localSelection.urlRef === urlRef || urlRef === lastWrittenUrl)
       ? localSelection.ref
       : null;
   const rawSelectedRef = localRef ?? urlRef;
@@ -246,9 +267,10 @@ export function ProjectOverviewPage() {
     options?: { replace?: boolean },
   ) => {
     void navigate({
+      from: "/projects/$projectKey",
       to: "/projects/$projectKey",
       params: { projectKey },
-      search: { ...search, ...patch },
+      search: (prev) => ({ ...prev, ...patch }),
       replace: options?.replace ?? false,
     });
   };
@@ -258,7 +280,8 @@ export function ProjectOverviewPage() {
     if (activeView !== "board" || localRef === null || localRef === urlRef) return;
     const timer = window.setTimeout(() => {
       if (!isOnBoardRef.current) return;
-      updateSearch({ view: "board", section: localRef }, { replace: true });
+      setLastWrittenUrl(localRef);
+      updateSearch({ section: localRef }, { replace: true });
     }, 250);
     return () => window.clearTimeout(timer);
     // oxlint-disable-next-line react/exhaustive-effect-dependencies -- only debounce when localRef diverges from urlRef on the board
@@ -272,6 +295,7 @@ export function ProjectOverviewPage() {
     setPendingDiscardAction(() => () => {
       editSessionRef.current += 1;
       editorDirtyRef.current = false;
+      setIsEditorDirty(false);
       setEditingRef(null);
       action();
     });
@@ -279,21 +303,24 @@ export function ProjectOverviewPage() {
 
   const handleEditorDirtyChange = (dirty: boolean) => {
     editorDirtyRef.current = dirty;
+    setIsEditorDirty(dirty);
   };
 
-  const handleStartEdit = (nextRef: string) => {
+  const handleStartEdit = useStableCallback((nextRef: string) => {
     if (!canWrite || editingRef === nextRef) return;
     guardDirty(() => {
       editSessionRef.current += 1;
       editorDirtyRef.current = false;
+      setIsEditorDirty(false);
       setLaunchRef(null);
       setEditingRef(nextRef);
     });
-  };
+  });
 
   const handleCancelEdit = () => {
     editSessionRef.current += 1;
     editorDirtyRef.current = false;
+    setIsEditorDirty(false);
     setEditingRef(null);
   };
 
@@ -302,6 +329,7 @@ export function ProjectOverviewPage() {
     const savedRef = await controller.saveSection(ref, title, body);
     if (savedRef && editSessionRef.current === session && isOnBoardRef.current) {
       editorDirtyRef.current = false;
+      setIsEditorDirty(false);
       setEditingRef(null);
       if (savedRef !== ref) {
         handleSelectSection(savedRef);
@@ -348,19 +376,21 @@ export function ProjectOverviewPage() {
   };
 
   const handleOpenCompare = (sectionRef: string, threadIds?: ReadonlyArray<ThreadId>) => {
-    setLaunchRef(null);
-    setCompareThreadIds(threadIds && threadIds.length >= 2 ? threadIds : null);
-    updateSearch({
-      view: "board",
-      mode: "compare",
-      section: sectionRef,
+    guardDirty(() => {
+      setLaunchRef(null);
+      setCompareThreadIds(threadIds && threadIds.length >= 2 ? threadIds : null);
+      updateSearch({
+        view: "board",
+        mode: "compare",
+        section: sectionRef,
+      });
     });
   };
 
   const handleOpenThread = (threadId: ThreadId) => {
     if (!environmentId) return;
     guardDirty(() => {
-      if (!sidebar.isMobile) sidebar.setOpen(true);
+      if (!sidebar.isMobile) sidebar.setOpen(true, { persist: false });
       void navigate({
         to: "/$environmentId/$threadId",
         params: { environmentId, threadId },
@@ -376,25 +406,31 @@ export function ProjectOverviewPage() {
 
   const handleCreateNewThread = () => {
     if (!environmentId || !projectId) return;
-    if (!sidebar.isMobile) sidebar.setOpen(true);
-    void handleNewThread(scopeProjectRef(environmentId, projectId));
+    guardDirty(() => {
+      if (!sidebar.isMobile) sidebar.setOpen(true, { persist: false });
+      void handleNewThread(scopeProjectRef(environmentId, projectId));
+    });
   };
 
   const handleOpenComposerFromLaunch = (compiledText: string) => {
     if (!environmentId || !projectId) return;
-    setLaunchRef(null);
-    if (!sidebar.isMobile) sidebar.setOpen(true);
-    void handleNewThread(scopeProjectRef(environmentId, projectId), {
-      prompt: compiledText,
-      envMode: controller.hasGit ? "worktree" : "local",
-      environmentSelection: "manual",
+    guardDirty(() => {
+      setLaunchRef(null);
+      if (!sidebar.isMobile) sidebar.setOpen(true, { persist: false });
+      void handleNewThread(scopeProjectRef(environmentId, projectId), {
+        prompt: compiledText,
+        envMode: controller.hasGit ? "worktree" : "local",
+        environmentSelection: "manual",
+      });
     });
   };
 
   const handleOpenSettings = () => {
-    void navigate({
-      to: "/settings/projects",
-      search: { project: projectKey },
+    guardDirty(() => {
+      void navigate({
+        to: "/settings/projects",
+        search: { project: projectKey },
+      });
     });
   };
 
@@ -409,7 +445,7 @@ export function ProjectOverviewPage() {
           setLaunchRef(null);
         } else if (editingRef !== null) {
           event.preventDefault();
-          handleCancelEdit();
+          guardDirty(handleCancelEdit);
         }
         return;
       }
@@ -448,6 +484,7 @@ export function ProjectOverviewPage() {
     controller,
     editingRef,
     effectiveSelectedRef,
+    guardDirty,
     handleCancelEdit,
     handleSelectSection,
     launchRef,
@@ -577,6 +614,10 @@ export function ProjectOverviewPage() {
                 overview={overview}
                 workspace={workspace}
                 threadsBySection={threadsBySection}
+                specPending={controller.isPending}
+                specError={controller.error}
+                canWrite={canWrite}
+                onRefreshSpec={controller.refresh}
                 onOpenBoard={handleOpenBoard}
                 onOpenThread={handleOpenThread}
                 onOpenCompare={handleOpenCompare}
@@ -598,7 +639,9 @@ export function ProjectOverviewPage() {
           <SakubanEmptySpecCard
             specDir={controller.specDir}
             saving={controller.saving}
+            canWrite={canWrite}
             onCreateFirstChapter={async (title, body) => {
+              if (!canWrite) return;
               const ref = await controller.createFirstChapter(title, body);
               if (ref && isOnBoardRef.current) handleSelectSection(ref);
             }}
@@ -748,31 +791,51 @@ export function ProjectOverviewPage() {
                   onStartEdit={handleStartEdit}
                   onCancelEdit={handleCancelEdit}
                   onSaveSection={handleSaveSection}
-                  onAddSibling={async (ref, position) => {
-                    const created = await controller.addSiblingSection(ref, position);
-                    if (created && isOnBoardRef.current) {
-                      handleSelectSection(created);
-                      handleStartEdit(created);
-                    }
+                  onAddSibling={(ref, position) => {
+                    guardDirty(() => {
+                      void controller.addSiblingSection(ref, position).then((created) => {
+                        if (created && isOnBoardRef.current) {
+                          handleSelectSection(created);
+                          handleStartEdit(created);
+                        }
+                      });
+                    });
                   }}
-                  onAddChild={async (ref) => {
-                    const created = await controller.addChildSection(ref);
-                    if (created && isOnBoardRef.current) {
-                      handleSelectSection(created);
-                      handleStartEdit(created);
-                    }
+                  onAddChild={(ref) => {
+                    guardDirty(() => {
+                      void controller.addChildSection(ref).then((created) => {
+                        if (created && isOnBoardRef.current) {
+                          handleSelectSection(created);
+                          handleStartEdit(created);
+                        }
+                      });
+                    });
                   }}
-                  onAddFirstSection={async (chapterKey) => {
-                    const created = await controller.addFirstSection(chapterKey);
-                    if (created && isOnBoardRef.current) {
-                      handleSelectSection(created);
-                      handleStartEdit(created);
-                    }
+                  onAddFirstSection={(chapterKey) => {
+                    guardDirty(() => {
+                      void controller.addFirstSection(chapterKey).then((created) => {
+                        if (created && isOnBoardRef.current) {
+                          handleSelectSection(created);
+                          handleStartEdit(created);
+                        }
+                      });
+                    });
                   }}
-                  onMoveSibling={(ref, dir) => controller.moveSectionSibling(ref, dir)}
-                  onRelocateCard={async (fromRef, targetRef, placement) => {
-                    const moved = await controller.relocateCard(fromRef, targetRef, placement);
-                    if (moved && isOnBoardRef.current) handleSelectSection(moved);
+                  onMoveSibling={(ref, dir) => {
+                    if (editingRef !== null && editorDirtyRef.current) {
+                      guardDirty(() => {
+                        void controller.moveSectionSibling(ref, dir);
+                      });
+                      return Promise.resolve(null);
+                    }
+                    return controller.moveSectionSibling(ref, dir);
+                  }}
+                  onRelocateCard={(fromRef, targetRef, placement) => {
+                    guardDirty(() => {
+                      void controller.relocateCard(fromRef, targetRef, placement).then((moved) => {
+                        if (moved && isOnBoardRef.current) handleSelectSection(moved);
+                      });
+                    });
                   }}
                   renderCardMeta={renderCardMeta}
                   renderCardFooter={(section) =>

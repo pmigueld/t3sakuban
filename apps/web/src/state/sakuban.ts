@@ -1,3 +1,4 @@
+import { useAtomValue } from "@effect/atom-react";
 import { createSakubanEnvironmentAtoms } from "@t3tools/client-runtime/sakuban";
 import { arrayElementsEqual } from "@t3tools/client-runtime/state/entities";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
@@ -7,8 +8,11 @@ import type { ScopedProjectRef } from "@t3tools/contracts/environment";
 import type { SakubanProposalFile, SakubanThreadRunTelemetry } from "@t3tools/contracts/sakuban";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Atom from "effect/reactivity/Atom";
+import { useEffect, useState, useSyncExternalStore } from "react";
 
 import { connectionAtomRuntime } from "../connection/runtime";
+import { isPageInView, subscribePageInView } from "../lib/documentActivity";
+import { useOwnerWindow } from "../lib/ownerWindow";
 import { environmentThreadShells } from "./threads";
 
 export const sakubanEnvironment = createSakubanEnvironmentAtoms(connectionAtomRuntime);
@@ -94,10 +98,11 @@ const NO_THREAD_TELEMETRY_ATOM = Atom.make(EMPTY_THREAD_TELEMETRY).pipe(
 );
 
 const threadTelemetryAtoms = Atom.family((key: string) => {
-  const { environmentId, projectId, threads } = JSON.parse(key) as {
+  const { environmentId, projectId, threads, refreshTick } = JSON.parse(key) as {
     environmentId: EnvironmentId;
     projectId: ProjectId;
     threads: ReadonlyArray<readonly [ThreadId, string | null, string | null, string | null]>;
+    refreshTick: number;
   };
   const threadIds = threads.map(([id]) => id);
   const queryAtom = revisionedQuery(
@@ -105,7 +110,7 @@ const threadTelemetryAtoms = Atom.family((key: string) => {
       environmentId,
       input: { projectId, threadIds },
     }),
-    key,
+    `${key}:${refreshTick}`,
   );
   return Atom.make((get): ReadonlyMap<ThreadId, SakubanThreadRunTelemetry> => {
     const result = AsyncResult.getOrElse(get(queryAtom), () => null);
@@ -114,10 +119,11 @@ const threadTelemetryAtoms = Atom.family((key: string) => {
   }).pipe(Atom.withLabel("web-sakuban-thread-telemetry"));
 });
 
-export const sakubanThreadTelemetryAtom = (
+const sakubanThreadTelemetryAtom = (
   environmentId: EnvironmentId,
   projectId: ProjectId,
   threads: ReadonlyArray<TelemetryThread>,
+  refreshTick = 0,
 ) => {
   if (threads.length === 0) return NO_THREAD_TELEMETRY_ATOM;
   return threadTelemetryAtoms(
@@ -125,6 +131,7 @@ export const sakubanThreadTelemetryAtom = (
       environmentId,
       projectId,
       threads: threads
+        .toSorted((left, right) => left.id.localeCompare(right.id))
         .slice(0, 50)
         .map((thread) => [
           thread.id,
@@ -132,6 +139,46 @@ export const sakubanThreadTelemetryAtom = (
           thread.latestRun?.status ?? null,
           thread.latestRun?.completedAt ?? null,
         ]),
+      refreshTick,
     }),
   );
 };
+
+export function useSakubanThreadTelemetry(
+  environmentId: EnvironmentId,
+  projectId: ProjectId,
+  threads: ReadonlyArray<TelemetryThread>,
+  enabled = true,
+): ReadonlyMap<ThreadId, SakubanThreadRunTelemetry> {
+  const view = useOwnerWindow();
+  const inView = useSyncExternalStore(
+    (listener) => subscribePageInView(listener, view),
+    () => isPageInView(view),
+  );
+  const hasActiveRun = threads.some(
+    (thread) =>
+      thread.latestRun?.status === "preparing" ||
+      thread.latestRun?.status === "queued" ||
+      thread.latestRun?.status === "starting" ||
+      thread.latestRun?.status === "running" ||
+      thread.latestRun?.status === "waiting",
+  );
+  const [refreshTick, setRefreshTick] = useState(0);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- polls batched telemetry every 10s while a visible run is active and the page is in view
+  useEffect(() => {
+    if (!enabled || !hasActiveRun || !inView) return;
+    const id = view.setInterval(() => {
+      setRefreshTick((n) => n + 1);
+    }, 10_000);
+    return () => {
+      view.clearInterval(id);
+    };
+  }, [enabled, hasActiveRun, inView, view]);
+
+  return useAtomValue(
+    enabled && threads.length > 0
+      ? sakubanThreadTelemetryAtom(environmentId, projectId, threads, refreshTick)
+      : NO_THREAD_TELEMETRY_ATOM,
+  );
+}

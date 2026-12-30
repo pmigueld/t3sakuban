@@ -29,6 +29,10 @@ export interface GeminiOverviewHubProps {
   readonly overview: ProjectOverviewModel;
   readonly workspace: SpecWorkspace | null;
   readonly threadsBySection: ReadonlyMap<string, SakubanSectionThreads>;
+  readonly specPending?: boolean;
+  readonly specError?: string | null;
+  readonly canWrite?: boolean;
+  readonly onRefreshSpec?: () => void;
   readonly onOpenBoard: (sectionRef?: string) => void;
   readonly onOpenThread: (threadId: ThreadId) => void;
   readonly onOpenCompare: (sectionRef: string, threadIds: ReadonlyArray<ThreadId>) => void;
@@ -154,6 +158,10 @@ export function GeminiOverviewHub({
   overview,
   workspace,
   threadsBySection,
+  specPending = false,
+  specError = null,
+  canWrite,
+  onRefreshSpec,
   onOpenBoard,
   onOpenThread,
   onOpenCompare,
@@ -275,7 +283,36 @@ export function GeminiOverviewHub({
           </div>
 
           <aside className="flex flex-col gap-4 lg:col-span-5">
-            {hasSpec ? (
+            {specPending && !workspace ? (
+              <div className="flex flex-col gap-3 rounded-xl border border-border/80 bg-card p-5">
+                <div className="flex items-center gap-2 text-foreground">
+                  <BookOpenIcon className="size-4 text-muted-foreground" />
+                  <h2 className="text-sm font-semibold">
+                    <T>Living Spec</T>
+                  </h2>
+                </div>
+                <p className="text-xs text-muted-foreground">
+                  <T>Loading project spec…</T>
+                </p>
+              </div>
+            ) : specError && !workspace ? (
+              <div className="flex flex-col gap-3 rounded-xl border border-border/80 bg-card p-5">
+                <div className="flex items-center gap-2 text-foreground">
+                  <BookOpenIcon className="size-4 text-muted-foreground" />
+                  <h2 className="text-sm font-semibold">
+                    <T>Living Spec</T>
+                  </h2>
+                </div>
+                <p className="text-xs text-destructive-foreground">{specError}</p>
+                {onRefreshSpec ? (
+                  <div>
+                    <Button size="xs" variant="outline" onClick={onRefreshSpec}>
+                      <T>Retry</T>
+                    </Button>
+                  </div>
+                ) : null}
+              </div>
+            ) : hasSpec ? (
               <div className="flex flex-col gap-3 rounded-xl border border-border bg-card p-4">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex min-w-0 items-center gap-2">
@@ -361,7 +398,12 @@ export function GeminiOverviewHub({
                   </T>
                 </p>
                 <div>
-                  <Button size="sm" variant="outline" onClick={() => onOpenBoard()}>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={canWrite === false}
+                    onClick={() => onOpenBoard()}
+                  >
                     <PlusIcon />
                     <T>Start living spec</T>
                   </Button>

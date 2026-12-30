@@ -15,7 +15,7 @@ import { useState } from "react";
 import { Button } from "~/components/ui/button";
 import { Kbd } from "~/components/ui/kbd";
 import { cn } from "~/lib/utils";
-import { sakubanEnvironment, sakubanThreadTelemetryAtom, specEditsAtom } from "~/state/sakuban";
+import { sakubanEnvironment, specEditsAtom, useSakubanThreadTelemetry } from "~/state/sakuban";
 import { RelativeTime } from "../RelativeTime";
 import { useDeclinedProposals } from "./sakubanProposals";
 import { SakubanRunMetrics } from "./SakubanRunTelemetry";
@@ -129,27 +129,32 @@ export function SakubanCardFooter({
   ];
   const settled = newestFirst(threads?.settled ?? []);
   const visible = showSettled ? [...active, ...settled] : active;
-  const telemetryById = useAtomValue(
-    sakubanThreadTelemetryAtom(environmentId, projectId, loadDetails ? visible : []),
-  );
+  const telemetryById = useSakubanThreadTelemetry(environmentId, projectId, visible, loadDetails);
   const sharesModel = (thread: EnvironmentThreadShell) =>
     visible.some(
       (other) =>
         other.id !== thread.id && other.modelSelection.model === thread.modelSelection.model,
     );
 
-  const pendingById = new Map(
+  const proposalsById = new Map(
     edits.map((edit) => [
       edit.threadId,
-      splitProposals(edit.files, files, edit.threadId, declined).pending.length,
+      splitProposals(edit.files, files, edit.threadId, declined),
     ]),
   );
-  const pendingThreads = active.filter((thread) => (pendingById.get(thread.id) ?? 0) > 0);
+  const pendingThreads = active.filter(
+    (thread) => (proposalsById.get(thread.id)?.pending.length ?? 0) > 0,
+  );
   const pendingCount = pendingThreads.reduce(
-    (total, thread) => total + (pendingById.get(thread.id) ?? 0),
+    (total, thread) => total + (proposalsById.get(thread.id)?.pending.length ?? 0),
     0,
   );
-  const reviewNext = pendingThreads[0];
+  const reviewNext =
+    pendingThreads[0] ??
+    active.find((thread) => {
+      const split = proposalsById.get(thread.id);
+      return (split?.declined.length ?? 0) > 0 || (split?.unlisted.length ?? 0) > 0;
+    });
 
   return (
     <div className="@container flex flex-col gap-1 border-t border-border/60 px-1.5 py-1.5 text-xs">
@@ -217,8 +222,13 @@ export function SakubanCardFooter({
         ) : null}
         {reviewNext === undefined ? null : (
           <Button size="micro" variant="ghost-muted" onClick={() => onOpenProposals(reviewNext.id)}>
-            <T context="spec edits agents propose">Proposals</T>{" "}
-            <span className="tabular-nums">{pendingCount}</span>
+            <T context="spec edits agents propose">Proposals</T>
+            {pendingCount > 0 ? (
+              <>
+                {" "}
+                <span className="tabular-nums">{pendingCount}</span>
+              </>
+            ) : null}
           </Button>
         )}
       </div>

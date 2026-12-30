@@ -945,9 +945,31 @@ const make = Effect.gen(function* () {
         continue;
       }
 
-      const records = yield* threads
-        .getThreadRecords(threadId, ["runs", "attempts", "providerTurns", "messages"], {
-          latestRunLimit: 1,
+      const resource = usageByThreadId.get(threadId) ?? null;
+      const latestRunId = shell.latestRunId;
+      if (latestRunId === null) {
+        entries.push({
+          threadId,
+          runId: null,
+          startedAt: shell.latestRunStartedAt ? DateTime.formatIso(shell.latestRunStartedAt) : null,
+          completedAt: shell.latestRunCompletedAt
+            ? DateTime.formatIso(shell.latestRunCompletedAt)
+            : null,
+          usageStatus: null,
+          inputTokens: null,
+          outputTokens: null,
+          cachedInputTokens: null,
+          reasoningTokens: null,
+          cpuCores: resource?.cpuCores ?? null,
+          memoryBytes: resource === null ? null : Math.max(0, Math.round(resource.memoryBytes)),
+          latestAssistantPreview: null,
+        });
+        continue;
+      }
+
+      const runRecords = yield* threads
+        .getThreadRecords(threadId, ["runs", "attempts"], {
+          runIds: [latestRunId],
         })
         .pipe(
           Effect.mapError(
@@ -960,14 +982,54 @@ const make = Effect.gen(function* () {
           ),
         );
 
-      const latestRun = records.runs.at(-1) ?? null;
-      const attemptIds = new Set(
-        records.attempts
-          .filter((attempt) => latestRun !== null && attempt.runId === latestRun.id)
-          .map((attempt) => attempt.id),
-      );
-      const runTurns = records.providerTurns.filter(
-        (turn) => turn.runAttemptId !== null && attemptIds.has(turn.runAttemptId),
+      const latestRun =
+        runRecords.runs.find((run) => run.id === latestRunId) ?? runRecords.runs.at(-1) ?? null;
+      const attemptIds = runRecords.attempts
+        .filter((attempt) => attempt.runId === latestRunId)
+        .map((attempt) => attempt.id);
+      const attemptIdSet = new Set(attemptIds);
+
+      const { providerTurns, messages } =
+        attemptIds.length > 0
+          ? yield* threads
+              .getThreadRecords(threadId, ["providerTurns", "messages"], {
+                providerTurnAttemptIds: attemptIds,
+                messageRoles: ["assistant"],
+                messageRunIds: [latestRunId],
+                recentMessageLimit: 5,
+              })
+              .pipe(
+                Effect.mapError(
+                  (cause) =>
+                    new SakubanOperationError({
+                      message: `Failed to load telemetry records for thread ${threadId}.`,
+                      code: "thread_lookup_failed",
+                      cause,
+                    }),
+                ),
+              )
+          : {
+              providerTurns: [],
+              messages: (yield* threads
+                .getThreadRecords(threadId, ["messages"], {
+                  messageRoles: ["assistant"],
+                  messageRunIds: [latestRunId],
+                  recentMessageLimit: 5,
+                })
+                .pipe(
+                  Effect.mapError(
+                    (cause) =>
+                      new SakubanOperationError({
+                        message: `Failed to load telemetry records for thread ${threadId}.`,
+                        code: "thread_lookup_failed",
+                        cause,
+                      }),
+                  ),
+                )).messages,
+            };
+
+      const runTurns = providerTurns.filter(
+        (turn) => turn.runAttemptId !== null && attemptIdSet.has(turn.runAttemptId),
       );
 
       let sawUsable = false;
@@ -1017,9 +1079,9 @@ const make = Effect.gen(function* () {
           : null;
 
       let latestAssistantPreview: string | null = null;
-      for (let i = records.messages.length - 1; i >= 0; i -= 1) {
-        const message = records.messages[i];
-        if (message?.role !== "assistant") continue;
+      for (let i = messages.length - 1; i >= 0; i -= 1) {
+        const message = messages[i];
+        if (message?.role !== "assistant" || message.runId !== latestRunId) continue;
         const normalized = message.text.replace(/\s+/g, " ").trim();
         if (!normalized) continue;
         latestAssistantPreview =
@@ -1029,11 +1091,10 @@ const make = Effect.gen(function* () {
 
       const startedAtDate = latestRun?.startedAt ?? shell.latestRunStartedAt ?? null;
       const completedAtDate = latestRun?.completedAt ?? shell.latestRunCompletedAt ?? null;
-      const resource = usageByThreadId.get(threadId) ?? null;
 
       entries.push({
         threadId,
-        runId: latestRun?.id ?? null,
+        runId: latestRun?.id ?? latestRunId,
         startedAt: startedAtDate === null ? null : DateTime.formatIso(startedAtDate),
         completedAt: completedAtDate === null ? null : DateTime.formatIso(completedAtDate),
         usageStatus,

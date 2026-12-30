@@ -84,14 +84,63 @@ function makeSakubanLayer(
   const threadLayer = Layer.succeed(ThreadManagementService.ThreadManagementService, {
     getThreadShell: (threadId: ThreadId) =>
       Effect.succeed((threadsById?.get(threadId) ?? thread) as OrchestrationV2ThreadShell | null),
-    getThreadRecords: (threadId: ThreadId) => {
+    getThreadRecords: (
+      threadId: ThreadId,
+      _sections?: ReadonlyArray<string>,
+      filter?: {
+        readonly runIds?: ReadonlyArray<RunId>;
+        readonly providerTurnAttemptIds?: ReadonlyArray<RunAttemptId>;
+        readonly messageRoles?: ReadonlyArray<string>;
+        readonly messageRunIds?: ReadonlyArray<RunId>;
+        readonly recentMessageLimit?: number;
+      },
+    ) => {
       const records = recordsByThreadId?.get(threadId) ?? {
         runs: [],
         attempts: [],
         providerTurns: [],
         messages: [],
       };
-      return Effect.succeed(records);
+      const runIdSet = filter?.runIds ? new Set(filter.runIds) : null;
+      const attemptIdSet = filter?.providerTurnAttemptIds
+        ? new Set(filter.providerTurnAttemptIds)
+        : null;
+      const roleSet = filter?.messageRoles ? new Set(filter.messageRoles) : null;
+      const messageRunIdSet = filter?.messageRunIds ? new Set(filter.messageRunIds) : null;
+
+      const runs = runIdSet
+        ? records.runs.filter((run) => run.id !== undefined && runIdSet.has(run.id))
+        : records.runs;
+      const attempts = runIdSet
+        ? records.attempts.filter(
+            (attempt) => attempt.runId !== undefined && runIdSet.has(attempt.runId),
+          )
+        : records.attempts;
+      const providerTurns = attemptIdSet
+        ? records.providerTurns.filter(
+            (turn) =>
+              turn.runAttemptId !== undefined &&
+              turn.runAttemptId !== null &&
+              attemptIdSet.has(turn.runAttemptId),
+          )
+        : records.providerTurns;
+      let messages = records.messages.filter((message) => {
+        if (roleSet && (message.role === undefined || !roleSet.has(message.role))) return false;
+        if (
+          messageRunIdSet &&
+          (message.runId === undefined ||
+            message.runId === null ||
+            !messageRunIdSet.has(message.runId))
+        ) {
+          return false;
+        }
+        return true;
+      });
+      if (filter?.recentMessageLimit !== undefined) {
+        messages = messages.slice(-filter.recentMessageLimit);
+      }
+
+      return Effect.succeed({ runs, attempts, providerTurns, messages });
     },
   } as unknown as ThreadManagementService.ThreadManagementService["Service"]);
 
@@ -369,9 +418,9 @@ describe("SakubanService", () => {
         const longText = "A".repeat(450);
 
         const threadsById = new Map<ThreadId, Partial<OrchestrationV2ThreadShell>>([
-          [threadMulti, { id: threadMulti, projectId }],
-          [threadNewRun, { id: threadNewRun, projectId }],
-          [threadUnavailable, { id: threadUnavailable, projectId }],
+          [threadMulti, { id: threadMulti, projectId, latestRunId: run1 }],
+          [threadNewRun, { id: threadNewRun, projectId, latestRunId: run2 }],
+          [threadUnavailable, { id: threadUnavailable, projectId, latestRunId: run3 }],
         ]);
 
         const recordsByThreadId = new Map<ThreadId, MockThreadRecords>([
@@ -408,8 +457,8 @@ describe("SakubanService", () => {
                 },
               ],
               messages: [
-                { role: "user", text: "Do the thing" },
-                { role: "assistant", text: longText },
+                { role: "user", runId: run1, text: "Do the thing" },
+                { role: "assistant", runId: run1, text: longText },
               ],
             },
           ],
@@ -430,7 +479,7 @@ describe("SakubanService", () => {
                   },
                 },
               ],
-              messages: [],
+              messages: [{ role: "assistant", runId: run1, text: "Old run reply" }],
             },
           ],
           [
@@ -448,7 +497,7 @@ describe("SakubanService", () => {
                   },
                 },
               ],
-              messages: [{ role: "assistant", text: "Done." }],
+              messages: [{ role: "assistant", runId: run3, text: "Done." }],
             },
           ],
         ]);
@@ -480,6 +529,7 @@ describe("SakubanService", () => {
         expect(fresh.usageStatus).toBeNull();
         expect(fresh.inputTokens).toBeNull();
         expect(fresh.outputTokens).toBeNull();
+        expect(fresh.latestAssistantPreview).toBeNull();
 
         const unavail = result.entries.find((e) => e.threadId === threadUnavailable)!;
         expect(unavail.usageStatus).toBe("unavailable");
