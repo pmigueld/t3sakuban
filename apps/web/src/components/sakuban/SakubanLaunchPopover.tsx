@@ -1,3 +1,4 @@
+import { useAtomValue } from "@effect/atom-react";
 import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
 import {
   compileContext,
@@ -12,6 +13,7 @@ import { useEffect, useRef } from "react";
 import { Button } from "~/components/ui/button";
 import { SharedTooltipTrigger } from "~/components/ui/shared-tooltip";
 import { Toggle, ToggleGroup } from "~/components/ui/toggle-group";
+import { sakubanEnvironment } from "~/state/sakuban";
 import { useSakubanModels } from "./sakubanModels";
 import { SakubanHostResourceSummary } from "./SakubanRunTelemetry";
 import { useSakubanLaunch } from "./useSakubanLaunch";
@@ -20,29 +22,42 @@ export function SakubanLaunchPopover({
   environmentId,
   projectId,
   workspace,
+  specDir,
+  saving = false,
   section,
   scope,
   onScopeChange,
   onLaunched,
+  onRevisionMismatch,
   onClose,
   onOpenComposer,
 }: {
   readonly environmentId: EnvironmentId;
   readonly projectId: ProjectId;
   readonly workspace: SpecWorkspace;
+  readonly specDir?: string | null | undefined;
+  readonly saving?: boolean;
   readonly section: Section;
   readonly scope: RunScope;
   readonly onScopeChange: (scope: RunScope) => void;
   readonly onLaunched: () => void;
+  readonly onRevisionMismatch?: (() => void) | undefined;
   readonly onClose: () => void;
   readonly onOpenComposer: (compiledText: string) => void;
 }) {
   const gt = useGT();
   const { options, selected, toggle } = useSakubanModels(environmentId);
   const { launch, launching } = useSakubanLaunch({ environmentId, projectId });
+  const canPrepareLaunch = useAtomValue(
+    sakubanEnvironment.prepareLaunch.permissionAtom(environmentId),
+  );
+  const canLaunchThread = useAtomValue(
+    sakubanEnvironment.launchThread.permissionAtom(environmentId),
+  );
+  const canLaunch = canPrepareLaunch && canLaunchThread;
   const rootRef = useRef<HTMLDivElement | null>(null);
   const startRef = useRef<HTMLButtonElement | null>(null);
-  const compiled = compileContext(workspace, section.ref, scope);
+  const compiled = compileContext(workspace, section.ref, scope, specDir ? { specDir } : undefined);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- moves DOM focus to Start on open and back on close, so the board keeps its keys
   useEffect(() => {
@@ -57,11 +72,13 @@ export function SakubanLaunchPopover({
   }, []);
 
   const handleStart = async () => {
-    if (launching || selected.length === 0) return;
+    if (launching || saving || !canLaunch || selected.length === 0) return;
     const result = await launch({
       sectionRef: section.ref,
       scope,
       models: selected.map((option) => option.selection),
+      expectedRevision: compiled?.revision,
+      onRevisionMismatch,
     });
     if (result.createdThreadIds.length > 0) onLaunched();
   };
@@ -139,7 +156,7 @@ export function SakubanLaunchPopover({
         <Button
           ref={startRef}
           size="xs"
-          aria-disabled={launching || selected.length === 0}
+          disabled={launching || saving || !canLaunch || selected.length === 0}
           onClick={() => void handleStart()}
         >
           <PlayIcon />

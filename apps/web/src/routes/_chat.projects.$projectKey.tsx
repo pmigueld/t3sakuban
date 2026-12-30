@@ -8,7 +8,6 @@ export interface ProjectOverviewSearch {
   readonly env?: string | undefined;
   readonly project?: string | undefined;
   readonly section?: string | undefined;
-  readonly thread?: string | undefined;
 }
 
 const trimParam = (value: unknown): string | undefined => {
@@ -27,7 +26,6 @@ export const Route = createFileRoute("/_chat/projects/$projectKey")({
     env: trimParam(raw.env),
     project: trimParam(raw.project),
     section: trimParam(raw.section),
-    thread: trimParam(raw.thread),
   }),
   component: ProjectOverviewPage,
 });

@@ -24,6 +24,12 @@ export function createSakubanEnvironmentAtoms<R, E>(
       staleTimeMs: 5_000,
       idleTtlMs: 60_000,
     }),
+    threadTelemetryQuery: createEnvironmentRpcQueryAtomFamily(runtime, {
+      label: "environment-data:sakuban:thread-telemetry",
+      tag: WS_METHODS.sakubanGetThreadTelemetry,
+      staleTimeMs: 5_000,
+      idleTtlMs: 60_000,
+    }),
     sectionHistoryQuery: createEnvironmentRpcQueryAtomFamily(runtime, {
       label: "environment-data:sakuban:history",
       tag: WS_METHODS.sakubanGetSectionHistory,

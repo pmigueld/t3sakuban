@@ -83,7 +83,6 @@ export interface CompiledContext {
   revision: string;
   text: string;
   chars: number;
-  tokensEstimate: number;
   parts: ContextPart[];
   includedRefs: string[];
   coveredRefs: string[];

@@ -256,6 +256,7 @@ const RPC_AGGREGATES = {
   [WS_METHODS.sakubanGetSectionHistory]: "sakuban",
   [WS_METHODS.sakubanPrepareLaunch]: "sakuban",
   [WS_METHODS.sakubanGetThreadProposals]: "sakuban",
+  [WS_METHODS.sakubanGetThreadTelemetry]: "sakuban",
   [WS_METHODS.sakubanCompileContext]: "sakuban",
   [WS_METHODS.subscribeWorktreeSetup]: "vcs",
   [WS_METHODS.worktreeSetupCancel]: "vcs",

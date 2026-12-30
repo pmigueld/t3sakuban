@@ -1,7 +1,12 @@
 import { useAtomValue } from "@effect/atom-react";
-import { isSpecThreadDrifted, type SakubanSectionThreads } from "@t3tools/client-runtime/sakuban";
+import {
+  isSpecThreadDrifted,
+  splitProposals,
+  type SakubanSectionThreads,
+} from "@t3tools/client-runtime/sakuban";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
-import type { ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { SakubanThreadRunTelemetry } from "@t3tools/contracts/sakuban";
 import type { Section, SpecFileData, SpecWorkspace } from "@t3tools/shared/sakuban";
 import { T, useGT, Var } from "gt-react";
 import { ChevronDownIcon, ChevronRightIcon, PencilIcon, PlayIcon } from "lucide-react";
@@ -10,9 +15,9 @@ import { useState } from "react";
 import { Button } from "~/components/ui/button";
 import { Kbd } from "~/components/ui/kbd";
 import { cn } from "~/lib/utils";
-import { specEditsAtom } from "~/state/sakuban";
+import { sakubanEnvironment, sakubanThreadTelemetryAtom, specEditsAtom } from "~/state/sakuban";
 import { RelativeTime } from "../RelativeTime";
-import { splitProposals, useDeclinedProposals } from "./sakubanProposals";
+import { useDeclinedProposals } from "./sakubanProposals";
 import { SakubanRunMetrics } from "./SakubanRunTelemetry";
 import {
   SakubanThreadDot,
@@ -25,12 +30,14 @@ const newestFirst = (threads: ReadonlyArray<EnvironmentThreadShell>) =>
 
 function ThreadRow({
   thread,
+  telemetry,
   showStart,
   specChanged,
   muted = false,
   onOpen,
 }: {
   readonly thread: EnvironmentThreadShell;
+  readonly telemetry: SakubanThreadRunTelemetry | null;
   /** Tells apart two attempts by the same model. */
   readonly showStart: boolean;
   readonly specChanged: boolean;
@@ -56,7 +63,7 @@ function ThreadRow({
           <RelativeTime timestamp={thread.createdAt} />
         </span>
       ) : null}
-      <SakubanRunMetrics thread={thread} variant="compact" subscribeDetail={!muted} />
+      <SakubanRunMetrics thread={thread} telemetry={telemetry} variant="compact" />
       <span className="ms-auto min-w-0 truncate">
         {specChanged ? (
           <span className="text-warning-foreground">
@@ -71,22 +78,28 @@ function ThreadRow({
 }
 
 export function SakubanCardFooter({
+  environmentId,
+  projectId,
   section,
   threads,
   workspace,
   files,
   runOpen,
+  loadDetails = true,
   onEdit,
   onRun,
   onCompare,
   onOpenThread,
   onOpenProposals,
 }: {
+  readonly environmentId: EnvironmentId;
+  readonly projectId: ProjectId;
   readonly section: Section;
   readonly threads: SakubanSectionThreads | undefined;
   readonly workspace: SpecWorkspace;
   readonly files: ReadonlyArray<SpecFileData>;
   readonly runOpen: boolean;
+  readonly loadDetails?: boolean;
   readonly onEdit: () => void;
   readonly onRun: () => void;
   readonly onCompare: () => void;
@@ -96,7 +109,15 @@ export function SakubanCardFooter({
   const gt = useGT();
   const [showSettled, setShowSettled] = useState(false);
   const { declined } = useDeclinedProposals();
-  const edits = useAtomValue(specEditsAtom(threads?.active ?? []));
+  const edits = useAtomValue(specEditsAtom(loadDetails ? (threads?.active ?? []) : []));
+  const canWrite = useAtomValue(sakubanEnvironment.writeChapter.permissionAtom(environmentId));
+  const canPrepareLaunch = useAtomValue(
+    sakubanEnvironment.prepareLaunch.permissionAtom(environmentId),
+  );
+  const canLaunchThread = useAtomValue(
+    sakubanEnvironment.launchThread.permissionAtom(environmentId),
+  );
+  const canLaunch = canPrepareLaunch && canLaunchThread;
 
   const attention = new Set(threads?.needsAttention);
   const working = new Set(threads?.working);
@@ -108,6 +129,9 @@ export function SakubanCardFooter({
   ];
   const settled = newestFirst(threads?.settled ?? []);
   const visible = showSettled ? [...active, ...settled] : active;
+  const telemetryById = useAtomValue(
+    sakubanThreadTelemetryAtom(environmentId, projectId, loadDetails ? visible : []),
+  );
   const sharesModel = (thread: EnvironmentThreadShell) =>
     visible.some(
       (other) =>
@@ -135,6 +159,7 @@ export function SakubanCardFooter({
             <li key={thread.id}>
               <ThreadRow
                 thread={thread}
+                telemetry={telemetryById.get(thread.id) ?? null}
                 showStart={sharesModel(thread)}
                 specChanged={
                   !attention.has(thread) &&
@@ -149,7 +174,13 @@ export function SakubanCardFooter({
         </ul>
       ) : null}
       <div className="flex flex-wrap items-center gap-0.5">
-        <Button size="micro" variant="ghost-muted" aria-keyshortcuts="Enter" onClick={onEdit}>
+        <Button
+          size="micro"
+          variant="ghost-muted"
+          aria-keyshortcuts="Enter"
+          disabled={!canWrite}
+          onClick={onEdit}
+        >
           <PencilIcon />
           <T context="verb, edit the section's text">Edit</T>
           <Kbd aria-hidden>↵</Kbd>
@@ -159,6 +190,7 @@ export function SakubanCardFooter({
           variant="ghost-muted"
           aria-expanded={runOpen}
           aria-keyshortcuts="R"
+          disabled={!canLaunch}
           onClick={onRun}
         >
           <PlayIcon />

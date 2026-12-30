@@ -297,7 +297,6 @@ export function compileContext(
     revision,
     text,
     chars: text.length,
-    tokensEstimate: Math.ceil(text.length / 4),
     parts,
     includedRefs: [
       ...pinnedSections,

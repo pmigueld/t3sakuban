@@ -7,7 +7,12 @@ import {
 } from "@t3tools/client-runtime/sakuban";
 import { selectProjectGroupingSettings } from "@t3tools/client-runtime/state/project-grouping";
 import type { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
-import { getSection, type RunScope, type Section } from "@t3tools/shared/sakuban";
+import {
+  getChildren,
+  resolveStoredRef,
+  type RunScope,
+  type Section,
+} from "@t3tools/shared/sakuban";
 import { useNavigate, useParams, useSearch } from "@tanstack/react-router";
 import { T, Var, useGT } from "gt-react";
 import {
@@ -20,16 +25,27 @@ import {
   SettingsIcon,
   Undo2Icon,
 } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { ProjectFavicon } from "~/components/ProjectFavicon";
 import { WorkspacePageHeader } from "~/components/WorkspacePageHeader";
+import {
+  AlertDialog,
+  AlertDialogClose,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogPopup,
+  AlertDialogTitle,
+} from "~/components/ui/alert-dialog";
 import { Badge } from "~/components/ui/badge";
 import { Button } from "~/components/ui/button";
 import { SidebarInset, useSidebar } from "~/components/ui/sidebar";
 import { isElectron } from "~/env";
 import { useNewThreadHandler } from "~/hooks/useHandleNewThread";
 import { useClientSettings } from "~/hooks/useSettings";
+import { useStableCallback } from "~/hooks/useStableCallback";
+import { isMacPlatform } from "~/lib/utils";
 import { useEnvironments } from "~/state/environments";
 import { primaryEnvironmentIdAtom } from "~/state/primaryEnvironment";
 import { environmentProjects } from "~/state/projects";
@@ -57,6 +73,8 @@ type SakubanBoardMode = "columns" | "document" | "compare";
 const NO_PROJECT_THREADS_ATOM = Atom.make<ReadonlyArray<EnvironmentThreadShell>>([]).pipe(
   Atom.withLabel("sakuban:no-project-threads"),
 );
+
+const FALSE_ATOM = Atom.make(false).pipe(Atom.withLabel("sakuban:permission-false"));
 
 export function ProjectOverviewPage() {
   const gt = useGT();
@@ -88,6 +106,24 @@ export function ProjectOverviewPage() {
   const activeProject = resolved.active;
   const environmentId = activeProject?.environmentId ?? null;
   const projectId = activeProject?.id ?? null;
+  const scopeKey = `${environmentId ?? ""}:${projectId ?? ""}`;
+
+  const canWrite = useAtomValue(
+    environmentId !== null
+      ? sakubanEnvironment.writeChapter.permissionAtom(environmentId)
+      : FALSE_ATOM,
+  );
+  const canPrepareLaunch = useAtomValue(
+    environmentId !== null
+      ? sakubanEnvironment.prepareLaunch.permissionAtom(environmentId)
+      : FALSE_ATOM,
+  );
+  const canLaunchThread = useAtomValue(
+    environmentId !== null
+      ? sakubanEnvironment.launchThread.permissionAtom(environmentId)
+      : FALSE_ATOM,
+  );
+  const canLaunch = canPrepareLaunch && canLaunchThread;
 
   const projectThreads = useAtomValue(
     environmentId !== null && projectId !== null
@@ -109,29 +145,78 @@ export function ProjectOverviewPage() {
     search.view ?? (search.section || search.mode ? "board" : "overview");
   const boardMode: SakubanBoardMode = search.mode ?? "columns";
 
-  const [editingRef, setEditingRef] = useState<string | null>(null);
-  const [launchRef, setLaunchRef] = useState<string | null>(null);
+  const urlRef = search.section ?? null;
+
+  const [localSelection, setLocalSelection] = useState<{
+    readonly scopeKey: string;
+    readonly urlRef: string | null;
+    readonly ref: string;
+  } | null>(null);
+  const [editingState, setEditingState] = useState<{
+    readonly scopeKey: string;
+    readonly ref: string;
+  } | null>(null);
+  const [launchState, setLaunchState] = useState<{
+    readonly scopeKey: string;
+    readonly ref: string;
+  } | null>(null);
   const [scope, setScope] = useState<RunScope>("slice");
   const [revealKey, setRevealKey] = useState(0);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [proposalsThreadId, setProposalsThreadId] = useState<ThreadId | null>(null);
   const [compareThreadIds, setCompareThreadIds] = useState<ReadonlyArray<ThreadId> | null>(null);
+  const [pendingDiscardAction, setPendingDiscardAction] = useState<(() => void) | null>(null);
 
-  const effectiveSelectedRef =
-    search.section !== undefined && workspace && getSection(workspace, search.section)
-      ? search.section
-      : (workspace?.sections[0]?.ref ?? null);
+  const editingRef = editingState?.scopeKey === scopeKey ? editingState.ref : null;
+  const launchRef = launchState?.scopeKey === scopeKey ? launchState.ref : null;
+  const setEditingRef = (ref: string | null) =>
+    setEditingState(ref === null ? null : { scopeKey, ref });
+  const setLaunchRef = (next: string | null | ((prev: string | null) => string | null)) => {
+    if (typeof next === "function") {
+      setLaunchState((prev) => {
+        const current = prev?.scopeKey === scopeKey ? prev.ref : null;
+        const resolvedNext = next(current);
+        return resolvedNext === null ? null : { scopeKey, ref: resolvedNext };
+      });
+    } else {
+      setLaunchState(next === null ? null : { scopeKey, ref: next });
+    }
+  };
 
-  const selectedSection = workspace ? getSection(workspace, effectiveSelectedRef) : null;
+  const editorDirtyRef = useRef(false);
+  const editSessionRef = useRef(0);
+  const isOnBoardRef = useRef(activeView === "board");
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- tracks whether the board is active so in-flight async mutations never navigate after leaving
+  useEffect(() => {
+    isOnBoardRef.current = activeView === "board";
+    return () => {
+      isOnBoardRef.current = false;
+    };
+  }, [activeView]);
+
+  const localRef =
+    localSelection !== null &&
+    localSelection.scopeKey === scopeKey &&
+    localSelection.urlRef === urlRef
+      ? localSelection.ref
+      : null;
+  const rawSelectedRef = localRef ?? urlRef;
+  const selectedSection =
+    workspace && rawSelectedRef
+      ? (resolveStoredRef(workspace, rawSelectedRef) ?? workspace.sections[0] ?? null)
+      : (workspace?.sections[0] ?? null);
+  const effectiveSelectedRef = selectedSection?.ref ?? null;
   const runOpen = launchRef !== null && launchRef === effectiveSelectedRef;
+  const selectionSettled = localRef === null || localRef === urlRef;
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- collapses the app sidebar while the full-bleed Sakuban Board is open and restores it after
   useEffect(() => {
     if (activeView !== "board") return;
     const wasOpen = sidebar.open && !sidebar.isMobile;
-    if (wasOpen) sidebar.setOpen(false);
+    if (wasOpen) sidebar.setOpen(false, { persist: false });
     return () => {
-      if (wasOpen) sidebar.setOpen(true);
+      if (wasOpen) sidebar.setOpen(true, { persist: false });
     };
     // oxlint-disable-next-line react/exhaustive-effect-dependencies -- sync sidebar collapse on entering/leaving board view
   }, [activeView]);
@@ -157,7 +242,6 @@ export function ProjectOverviewPage() {
       env: string | undefined;
       project: string | undefined;
       section: string | undefined;
-      thread: string | undefined;
     }>,
     options?: { replace?: boolean },
   ) => {
@@ -169,25 +253,85 @@ export function ProjectOverviewPage() {
     });
   };
 
-  const handleSwitchView = (nextView: SakubanPageView) => {
-    if (nextView === "overview") {
-      updateSearch({ view: "overview", mode: undefined });
-    } else {
-      updateSearch({ view: "board" });
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- debounces URL updates while arrowing across board cards so rapid navigation stays instant
+  useEffect(() => {
+    if (activeView !== "board" || localRef === null || localRef === urlRef) return;
+    const timer = window.setTimeout(() => {
+      if (!isOnBoardRef.current) return;
+      updateSearch({ view: "board", section: localRef }, { replace: true });
+    }, 250);
+    return () => window.clearTimeout(timer);
+    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- only debounce when localRef diverges from urlRef on the board
+  }, [activeView, localRef, urlRef]);
+
+  const guardDirty = (action: () => void) => {
+    if (editingRef === null || !editorDirtyRef.current) {
+      action();
+      return;
     }
+    setPendingDiscardAction(() => () => {
+      editSessionRef.current += 1;
+      editorDirtyRef.current = false;
+      setEditingRef(null);
+      action();
+    });
+  };
+
+  const handleEditorDirtyChange = (dirty: boolean) => {
+    editorDirtyRef.current = dirty;
+  };
+
+  const handleStartEdit = (nextRef: string) => {
+    if (!canWrite || editingRef === nextRef) return;
+    guardDirty(() => {
+      editSessionRef.current += 1;
+      editorDirtyRef.current = false;
+      setLaunchRef(null);
+      setEditingRef(nextRef);
+    });
+  };
+
+  const handleCancelEdit = () => {
+    editSessionRef.current += 1;
+    editorDirtyRef.current = false;
+    setEditingRef(null);
+  };
+
+  const handleSaveSection = async (ref: string, title: string, body: string) => {
+    const session = editSessionRef.current;
+    const savedRef = await controller.saveSection(ref, title, body);
+    if (savedRef && editSessionRef.current === session && isOnBoardRef.current) {
+      editorDirtyRef.current = false;
+      setEditingRef(null);
+      if (savedRef !== ref) {
+        handleSelectSection(savedRef);
+      }
+    }
+  };
+
+  const handleSwitchView = (nextView: SakubanPageView) => {
+    guardDirty(() => {
+      if (nextView === "overview") {
+        updateSearch({ view: "overview", mode: undefined });
+      } else {
+        updateSearch({ view: "board" });
+      }
+    });
   };
 
   const handleSwitchBoardMode = (nextMode: SakubanBoardMode) => {
-    setLaunchRef(null);
-    updateSearch({ view: "board", mode: nextMode }, { replace: true });
+    guardDirty(() => {
+      setLaunchRef(null);
+      updateSearch({ view: "board", mode: nextMode }, { replace: true });
+    });
   };
 
-  const handleSelectSection = (ref: string) => {
+  const handleSelectSection = useStableCallback((ref: string) => {
     if (launchRef !== null && launchRef !== ref) {
       setLaunchRef(null);
     }
-    updateSearch({ view: "board", section: ref }, { replace: true });
-  };
+    setLocalSelection({ scopeKey, urlRef, ref });
+  });
 
   const handleSearchSelectSection = (ref: string) => {
     handleSelectSection(ref);
@@ -215,15 +359,19 @@ export function ProjectOverviewPage() {
 
   const handleOpenThread = (threadId: ThreadId) => {
     if (!environmentId) return;
-    if (!sidebar.isMobile) sidebar.setOpen(true);
-    void navigate({
-      to: "/$environmentId/$threadId",
-      params: { environmentId, threadId },
+    guardDirty(() => {
+      if (!sidebar.isMobile) sidebar.setOpen(true);
+      void navigate({
+        to: "/$environmentId/$threadId",
+        params: { environmentId, threadId },
+      });
     });
   };
 
   const handleSelectCheckout = (nextEnv: EnvironmentId, nextProject: ProjectId) => {
-    updateSearch({ env: nextEnv, project: nextProject });
+    guardDirty(() => {
+      updateSearch({ env: nextEnv, project: nextProject });
+    });
   };
 
   const handleCreateNewThread = () => {
@@ -261,30 +409,30 @@ export function ProjectOverviewPage() {
           setLaunchRef(null);
         } else if (editingRef !== null) {
           event.preventDefault();
-          setEditingRef(null);
+          handleCancelEdit();
         }
         return;
       }
 
       if ((event.metaKey || event.ctrlKey) && !event.altKey && event.key.toLowerCase() === "z") {
-        if (isEditableTarget(event.target)) return;
+        if (!canWrite || isEditableTarget(event.target)) return;
         event.preventDefault();
         if (event.shiftKey) {
           if (controller.canRedo && !controller.saving) {
             void controller.redo().then((ref) => {
-              if (ref) handleSelectSection(ref);
+              if (ref && isOnBoardRef.current) handleSelectSection(ref);
             });
           }
         } else if (controller.canUndo && !controller.saving) {
           void controller.undo().then((ref) => {
-            if (ref) handleSelectSection(ref);
+            if (ref && isOnBoardRef.current) handleSelectSection(ref);
           });
         }
         return;
       }
 
       if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
-      if (isEditableTarget(event.target)) return;
+      if (editingRef !== null || !canLaunch || isEditableTarget(event.target)) return;
       if (event.key.toLowerCase() === "r" && effectiveSelectedRef && boardMode === "columns") {
         event.preventDefault();
         setLaunchRef((prev) => (prev === effectiveSelectedRef ? null : effectiveSelectedRef));
@@ -295,27 +443,40 @@ export function ProjectOverviewPage() {
   }, [
     activeView,
     boardMode,
+    canLaunch,
+    canWrite,
     controller,
     editingRef,
     effectiveSelectedRef,
+    handleCancelEdit,
     handleSelectSection,
     launchRef,
+    setLaunchRef,
   ]);
 
-  const renderCardMeta = (section: Section, isSelected: boolean) => (
-    <SakubanSectionMeta
-      section={section}
-      threads={threadsBySection.get(section.ref)}
-      isSelected={isSelected}
-      onStartEdit={(ref) => setEditingRef(ref)}
-      onSetStatus={(ref, status) => {
-        void controller.setStatus(ref, status);
-      }}
-      onDelete={(ref) => {
-        void controller.deleteSectionByRef(ref);
-      }}
-    />
-  );
+  const renderCardMeta = (section: Section, isSelected: boolean) =>
+    environmentId && workspace ? (
+      <SakubanSectionMeta
+        environmentId={environmentId}
+        section={section}
+        threads={threadsBySection.get(section.ref)}
+        isSelected={isSelected}
+        hasSubsections={getChildren(workspace, section).length > 0}
+        onStartEdit={handleStartEdit}
+        onSetStatus={(ref, status) => {
+          void controller.setStatus(ref, status);
+        }}
+        onDelete={(ref) => {
+          void controller.deleteSectionByRef(ref).then((result) => {
+            if (result.deleted && result.nextRef && isOnBoardRef.current) {
+              handleSelectSection(result.nextRef);
+            }
+          });
+        }}
+      />
+    ) : null;
+
+  const isMac = isMacPlatform(typeof navigator === "undefined" ? "" : navigator.platform);
 
   const selectedThreads = selectedSection
     ? (threadsBySection.get(selectedSection.ref)?.all ?? [])
@@ -426,19 +587,26 @@ export function ProjectOverviewPage() {
           <div className="flex h-full items-center justify-center p-8 text-sm text-muted-foreground">
             <T>Loading project spec…</T>
           </div>
+        ) : controller.error && !workspace ? (
+          <div className="flex h-full flex-col items-center justify-center gap-3 p-8 text-center">
+            <p className="max-w-md text-sm text-destructive">{controller.error}</p>
+            <Button variant="outline" size="sm" onClick={controller.refresh}>
+              <T>Retry</T>
+            </Button>
+          </div>
         ) : !workspace || workspace.chapters.length === 0 ? (
           <SakubanEmptySpecCard
             specDir={controller.specDir}
             saving={controller.saving}
             onCreateFirstChapter={async (title, body) => {
               const ref = await controller.createFirstChapter(title, body);
-              if (ref) handleSelectSection(ref);
+              if (ref && isOnBoardRef.current) handleSelectSection(ref);
             }}
           />
         ) : (
           <>
-            <div className="flex shrink-0 items-center justify-between gap-3 border-b border-border/60 bg-background/80 px-4 py-1.5">
-              <div className="flex shrink-0 items-center gap-2">
+            <div className="flex shrink-0 flex-wrap items-center justify-between gap-x-3 gap-y-1.5 border-b border-border/60 bg-background/80 px-4 py-1.5 md:grid md:grid-cols-[1fr_auto_1fr]">
+              <div className="flex items-center gap-2">
                 {boardMode === "compare" ? (
                   <Button
                     size="xs"
@@ -478,22 +646,23 @@ export function ProjectOverviewPage() {
                 )}
               </div>
 
-              <div className="flex min-w-0 flex-1 items-center justify-center gap-1.5">
+              <div className="flex min-w-0 items-center justify-center gap-1.5">
                 {boardMode !== "compare" ? (
                   <>
                     <SakubanSearchInput
                       workspace={workspace}
                       selectedRef={effectiveSelectedRef}
                       onSelectSection={handleSearchSelectSection}
+                      onCloseFocus={() => setRevealKey((prev) => prev + 1)}
                     />
                     <Button
                       size="icon-xs"
                       variant="ghost"
-                      aria-label={gt`Undo (⌘Z)`}
-                      disabled={!controller.canUndo || controller.saving}
+                      aria-label={isMac ? gt`Undo (⌘Z)` : gt`Undo (Ctrl+Z)`}
+                      disabled={!canWrite || !controller.canUndo || controller.saving}
                       onClick={() => {
                         void controller.undo().then((ref) => {
-                          if (ref) handleSelectSection(ref);
+                          if (ref && isOnBoardRef.current) handleSelectSection(ref);
                         });
                       }}
                     >
@@ -502,11 +671,11 @@ export function ProjectOverviewPage() {
                     <Button
                       size="icon-xs"
                       variant="ghost"
-                      aria-label={gt`Redo (⌘⇧Z)`}
-                      disabled={!controller.canRedo || controller.saving}
+                      aria-label={isMac ? gt`Redo (⌘⇧Z)` : gt`Redo (Ctrl+Shift+Z)`}
+                      disabled={!canWrite || !controller.canRedo || controller.saving}
                       onClick={() => {
                         void controller.redo().then((ref) => {
-                          if (ref) handleSelectSection(ref);
+                          if (ref && isOnBoardRef.current) handleSelectSection(ref);
                         });
                       }}
                     >
@@ -516,17 +685,17 @@ export function ProjectOverviewPage() {
                 ) : null}
               </div>
 
-              <div className="flex shrink-0 items-center justify-end">
+              <div className="flex items-center justify-end">
                 {gitBranch || controller.dirtySpecFiles.length > 0 ? (
                   <button
                     type="button"
                     onClick={() => setHistoryOpen(true)}
-                    className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md border border-border/70 bg-muted/40 px-2 py-0.5 text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+                    className="inline-flex flex-wrap items-center gap-1.5 rounded-md border border-border/70 bg-muted/40 px-2 py-0.5 text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring md:flex-nowrap md:whitespace-nowrap"
                   >
                     {gitBranch ? (
                       <span
                         dir="ltr"
-                        className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap font-mono"
+                        className="inline-flex items-center gap-1 font-mono break-all md:break-normal md:whitespace-nowrap"
                       >
                         <GitBranchIcon className="size-3 shrink-0" />
                         {gitBranch}
@@ -559,17 +728,8 @@ export function ProjectOverviewPage() {
                 <SakubanDocumentView
                   workspace={workspace}
                   selectedRef={effectiveSelectedRef}
-                  editingRef={editingRef}
-                  scope={scope}
-                  contextHighlight={false}
-                  saving={controller.saving}
+                  revealKey={String(revealKey)}
                   onSelectSection={handleSelectSection}
-                  onStartEdit={(ref) => setEditingRef(ref)}
-                  onCancelEdit={() => setEditingRef(null)}
-                  onSaveSection={async (ref, title, body) => {
-                    const saved = await controller.saveSection(ref, title, body);
-                    if (saved) setEditingRef(null);
-                  }}
                 />
               ) : (
                 <SakubanColumnsCanvas
@@ -579,58 +739,63 @@ export function ProjectOverviewPage() {
                   scope={scope}
                   contextHighlight={runOpen}
                   saving={controller.saving}
-                  revealKey={String(revealKey)}
+                  canWrite={canWrite}
+                  editorKeyPrefix={scopeKey}
+                  onEditorDirtyChange={handleEditorDirtyChange}
+                  revealKey={`${revealKey}:${runOpen ? "run" : ""}`}
                   showTrail={true}
                   onSelectSection={handleSelectSection}
-                  onStartEdit={(ref) => setEditingRef(ref)}
-                  onCancelEdit={() => setEditingRef(null)}
-                  onSaveSection={async (ref, title, body) => {
-                    const saved = await controller.saveSection(ref, title, body);
-                    if (saved) setEditingRef(null);
-                  }}
+                  onStartEdit={handleStartEdit}
+                  onCancelEdit={handleCancelEdit}
+                  onSaveSection={handleSaveSection}
                   onAddSibling={async (ref, position) => {
                     const created = await controller.addSiblingSection(ref, position);
-                    if (created) {
+                    if (created && isOnBoardRef.current) {
                       handleSelectSection(created);
-                      setEditingRef(created);
+                      handleStartEdit(created);
                     }
                   }}
                   onAddChild={async (ref) => {
                     const created = await controller.addChildSection(ref);
-                    if (created) {
+                    if (created && isOnBoardRef.current) {
                       handleSelectSection(created);
-                      setEditingRef(created);
+                      handleStartEdit(created);
                     }
                   }}
                   onAddFirstSection={async (chapterKey) => {
                     const created = await controller.addFirstSection(chapterKey);
-                    if (created) {
+                    if (created && isOnBoardRef.current) {
                       handleSelectSection(created);
-                      setEditingRef(created);
+                      handleStartEdit(created);
                     }
                   }}
                   onMoveSibling={(ref, dir) => controller.moveSectionSibling(ref, dir)}
                   onRelocateCard={async (fromRef, targetRef, placement) => {
                     const moved = await controller.relocateCard(fromRef, targetRef, placement);
-                    if (moved) handleSelectSection(moved);
+                    if (moved && isOnBoardRef.current) handleSelectSection(moved);
                   }}
                   renderCardMeta={renderCardMeta}
-                  renderCardFooter={(section) => (
-                    <SakubanCardFooter
-                      section={section}
-                      threads={threadsBySection.get(section.ref)}
-                      workspace={workspace}
-                      files={controller.files}
-                      runOpen={launchRef === section.ref}
-                      onEdit={() => setEditingRef(section.ref)}
-                      onRun={() =>
-                        setLaunchRef((prev) => (prev === section.ref ? null : section.ref))
-                      }
-                      onCompare={() => handleOpenCompare(section.ref)}
-                      onOpenThread={handleOpenThread}
-                      onOpenProposals={(threadId) => setProposalsThreadId(threadId)}
-                    />
-                  )}
+                  renderCardFooter={(section) =>
+                    environmentId && projectId ? (
+                      <SakubanCardFooter
+                        environmentId={environmentId}
+                        projectId={projectId}
+                        loadDetails={selectionSettled}
+                        section={section}
+                        threads={threadsBySection.get(section.ref)}
+                        workspace={workspace}
+                        files={controller.files}
+                        runOpen={launchRef === section.ref}
+                        onEdit={() => handleStartEdit(section.ref)}
+                        onRun={() =>
+                          setLaunchRef((prev) => (prev === section.ref ? null : section.ref))
+                        }
+                        onCompare={() => handleOpenCompare(section.ref)}
+                        onOpenThread={handleOpenThread}
+                        onOpenProposals={(threadId) => setProposalsThreadId(threadId)}
+                      />
+                    ) : null
+                  }
                   renderCardPopover={(section) =>
                     launchRef === section.ref && environmentId && projectId ? (
                       <SakubanLaunchPopover
@@ -639,9 +804,12 @@ export function ProjectOverviewPage() {
                         workspace={workspace}
                         section={section}
                         scope={scope}
+                        specDir={controller.specDir}
+                        saving={controller.saving}
                         onScopeChange={setScope}
                         onLaunched={() => setLaunchRef(null)}
                         onOpenComposer={handleOpenComposerFromLaunch}
+                        onRevisionMismatch={controller.refresh}
                         onClose={() => setLaunchRef(null)}
                       />
                     ) : null
@@ -652,6 +820,39 @@ export function ProjectOverviewPage() {
           </>
         )}
       </div>
+
+      <AlertDialog
+        open={pendingDiscardAction !== null}
+        onOpenChange={(open) => {
+          if (!open) setPendingDiscardAction(null);
+        }}
+      >
+        <AlertDialogPopup>
+          <AlertDialogHeader>
+            <AlertDialogTitle>
+              <T>Discard unsaved edits?</T>
+            </AlertDialogTitle>
+            <AlertDialogDescription>
+              <T>Your changes to this section haven&apos;t been saved yet.</T>
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogClose render={<Button variant="outline" />}>
+              <T>Cancel</T>
+            </AlertDialogClose>
+            <Button
+              variant="destructive"
+              onClick={() => {
+                const action = pendingDiscardAction;
+                setPendingDiscardAction(null);
+                action?.();
+              }}
+            >
+              <T>Discard</T>
+            </Button>
+          </AlertDialogFooter>
+        </AlertDialogPopup>
+      </AlertDialog>
 
       {environmentId && projectId ? (
         <>
@@ -671,7 +872,6 @@ export function ProjectOverviewPage() {
               if (!nextOpen) setProposalsThreadId(null);
             }}
             environmentId={environmentId}
-            projectId={projectId}
             section={selectedSection}
             threads={selectedActiveThreads}
             selectedThreadId={proposalsThreadId}

@@ -1,8 +1,20 @@
+import { useAtomValue } from "@effect/atom-react";
 import type { SakubanSectionThreads } from "@t3tools/client-runtime/sakuban";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { SECTION_STATUSES, type Section, type SectionStatus } from "@t3tools/shared/sakuban";
-import { msg, part, plural, T, useGT, useMessages } from "gt-react";
+import { msg, part, plural, T, useGT, useMessages, Var } from "gt-react";
 import { MoreHorizontalIcon, PencilIcon, Trash2Icon } from "lucide-react";
+import { useState } from "react";
 
+import {
+  AlertDialog,
+  AlertDialogClose,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogPopup,
+  AlertDialogTitle,
+} from "~/components/ui/alert-dialog";
 import { Badge } from "~/components/ui/badge";
 import { Button } from "~/components/ui/button";
 import {
@@ -19,6 +31,7 @@ import {
 } from "~/components/ui/menu";
 import { SharedTooltipTrigger } from "~/components/ui/shared-tooltip";
 import { cn } from "~/lib/utils";
+import { sakubanEnvironment } from "~/state/sakuban";
 
 const STATUS_LOOKS = {
   draft: {
@@ -59,22 +72,28 @@ function SectionStatusDot({ status }: { readonly status: SectionStatus | null })
 }
 
 export function SakubanSectionMeta({
+  environmentId,
   section,
   threads,
   isSelected,
+  hasSubsections = false,
   onStartEdit,
   onSetStatus,
   onDelete,
 }: {
+  readonly environmentId: EnvironmentId;
   readonly section: Section;
   readonly threads: SakubanSectionThreads | undefined;
   readonly isSelected: boolean;
+  readonly hasSubsections?: boolean;
   readonly onStartEdit: (ref: string) => void;
   readonly onSetStatus: (ref: string, status: SectionStatus | null) => void;
   readonly onDelete: (ref: string) => void;
 }) {
   const gt = useGT();
   const m = useMessages();
+  const canWrite = useAtomValue(sakubanEnvironment.writeChapter.permissionAtom(environmentId));
+  const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
   const active = threads?.active ?? [];
   const count = active.length;
   const needsAttention = active.some((thread) => threads?.needsAttention.includes(thread));
@@ -92,7 +111,7 @@ export function SakubanSectionMeta({
         </Badge>
       ) : null}
       <SectionStatusDot status={section.status} />
-      {isSelected ? (
+      {isSelected && canWrite ? (
         <Menu>
           <MenuTrigger
             render={
@@ -136,13 +155,51 @@ export function SakubanSectionMeta({
               </MenuRadioGroup>
             </MenuGroup>
             <MenuSeparator />
-            <MenuItem variant="destructive" onClick={() => onDelete(section.ref)}>
+            <MenuItem
+              variant="destructive"
+              onClick={() => {
+                if (hasSubsections) {
+                  setConfirmDeleteOpen(true);
+                } else {
+                  onDelete(section.ref);
+                }
+              }}
+            >
               <Trash2Icon />
               <T>Delete section</T>
             </MenuItem>
           </MenuPopup>
         </Menu>
       ) : null}
+
+      <AlertDialog open={confirmDeleteOpen} onOpenChange={setConfirmDeleteOpen}>
+        <AlertDialogPopup>
+          <AlertDialogHeader>
+            <AlertDialogTitle>
+              <T>Delete section and subsections?</T>
+            </AlertDialogTitle>
+            <AlertDialogDescription>
+              <T>
+                Deleting <Var>{section.title}</Var> will also remove all of its subsections.
+              </T>
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogClose render={<Button variant="outline" />}>
+              <T>Cancel</T>
+            </AlertDialogClose>
+            <Button
+              variant="destructive"
+              onClick={() => {
+                setConfirmDeleteOpen(false);
+                onDelete(section.ref);
+              }}
+            >
+              <T>Delete</T>
+            </Button>
+          </AlertDialogFooter>
+        </AlertDialogPopup>
+      </AlertDialog>
     </span>
   );
 }

@@ -1,24 +1,29 @@
+import { rankSearchSections } from "@t3tools/client-runtime/sakuban";
 import type { SpecWorkspace } from "@t3tools/shared/sakuban";
 import { T, useGT } from "gt-react";
 import { SearchIcon, XIcon } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 
 import { Kbd } from "~/components/ui/kbd";
-import { cn } from "~/lib/utils";
+import { cn, isMacPlatform } from "~/lib/utils";
 import { isEditableTarget } from "./sakubanKeys";
 
 export function SakubanSearchInput({
   workspace,
   selectedRef,
   onSelectSection,
+  onCloseFocus,
 }: {
   readonly workspace: SpecWorkspace | null;
   readonly selectedRef: string | null;
   readonly onSelectSection: (ref: string) => void;
+  readonly onCloseFocus?: (() => void) | undefined;
 }) {
   const gt = useGT();
+  const listboxId = useId();
   const inputRef = useRef<HTMLInputElement | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const optionRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const [query, setQuery] = useState("");
   const [focused, setFocused] = useState(false);
   const [activeIndex, setActiveIndex] = useState(0);
@@ -41,27 +46,24 @@ export function SakubanSearchInput({
     (workspace?.chapters ?? []).map((chapter) => [chapter.key, chapter]),
   );
 
-  const normalized = query.trim().toLowerCase();
-  const matches = (workspace?.sections ?? []).filter((section) => {
-    if (!normalized) return true;
-    const chapter = chaptersByKey.get(section.chapterKey);
-    return (
-      section.title.toLowerCase().includes(normalized) ||
-      section.ref.toLowerCase().includes(normalized) ||
-      section.body.toLowerCase().includes(normalized) ||
-      (chapter?.title.toLowerCase().includes(normalized) ?? false) ||
-      (chapter?.path.toLowerCase().includes(normalized) ?? false)
-    );
-  });
-
+  const matches = workspace ? rankSearchSections(workspace, query) : [];
   const open = focused && (workspace?.sections.length ?? 0) > 0;
   const clampedIndex = matches.length === 0 ? 0 : Math.min(activeIndex, matches.length - 1);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- keeps the keyboard-highlighted listbox option scrolled into view
+  useEffect(() => {
+    if (!open) return;
+    optionRefs.current[clampedIndex]?.scrollIntoView({ block: "nearest" });
+  }, [open, clampedIndex]);
+
+  const shortcutHint = isMacPlatform(navigator.platform) ? "⌘F" : "Ctrl+F";
 
   const handleSelect = (ref: string) => {
     onSelectSection(ref);
     setQuery("");
     setFocused(false);
     inputRef.current?.blur();
+    onCloseFocus?.();
   };
 
   return (
@@ -74,6 +76,10 @@ export function SakubanSearchInput({
           role="combobox"
           aria-expanded={open}
           aria-autocomplete="list"
+          aria-controls={open ? listboxId : undefined}
+          aria-activedescendant={
+            open && matches.length > 0 ? `${listboxId}-opt-${clampedIndex}` : undefined
+          }
           aria-label={gt`Search sections`}
           placeholder={gt`Search sections…`}
           value={query}
@@ -91,6 +97,7 @@ export function SakubanSearchInput({
             setActiveIndex(0);
           }}
           onKeyDown={(event) => {
+            if (event.nativeEvent.isComposing) return;
             if (event.key === "ArrowDown") {
               event.preventDefault();
               if (matches.length > 0) {
@@ -110,6 +117,7 @@ export function SakubanSearchInput({
               setQuery("");
               setFocused(false);
               inputRef.current?.blur();
+              onCloseFocus?.();
             }
           }}
           className="h-7 w-full rounded-md border border-border/70 bg-muted/40 pe-12 ps-7 text-xs text-foreground outline-none placeholder:text-muted-foreground focus:border-ring focus:bg-background focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
@@ -130,13 +138,14 @@ export function SakubanSearchInput({
           </button>
         ) : !focused ? (
           <Kbd aria-hidden className="pointer-events-none absolute end-1.5">
-            ⌘F
+            {shortcutHint}
           </Kbd>
         ) : null}
       </div>
 
       {open ? (
         <div
+          id={listboxId}
           role="listbox"
           className="absolute inset-x-0 top-full z-30 mt-1 max-h-72 overflow-y-auto rounded-lg border border-border bg-popover p-1 shadow-md"
         >
@@ -152,6 +161,10 @@ export function SakubanSearchInput({
               return (
                 <button
                   key={section.ref}
+                  ref={(node) => {
+                    optionRefs.current[index] = node;
+                  }}
+                  id={`${listboxId}-opt-${index}`}
                   type="button"
                   role="option"
                   aria-selected={isHighlighted}

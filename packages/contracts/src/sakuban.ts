@@ -1,5 +1,11 @@
 import * as Schema from "effect/Schema";
-import { NonNegativeInt, ProjectId, ThreadId, TrimmedNonEmptyString } from "./baseSchemas.ts";
+import {
+  NonNegativeInt,
+  ProjectId,
+  RunId,
+  ThreadId,
+  TrimmedNonEmptyString,
+} from "./baseSchemas.ts";
 
 export const SakubanRunScope = Schema.Literals(["slice", "chain"]);
 export type SakubanRunScope = typeof SakubanRunScope.Type;
@@ -149,7 +155,6 @@ export const SakubanCompileContextResult = Schema.Struct({
   revision: TrimmedNonEmptyString,
   text: Schema.String,
   chars: NonNegativeInt,
-  tokensEstimate: NonNegativeInt,
   parts: Schema.Array(SakubanContextPart),
   includedRefs: Schema.Array(Schema.String),
   coveredRefs: Schema.Array(Schema.String),
@@ -174,7 +179,6 @@ export const SakubanPrepareLaunchResult = Schema.Struct({
   scope: SakubanRunScope,
   promptText: Schema.String,
   chars: NonNegativeInt,
-  tokensEstimate: NonNegativeInt,
   coveredRefs: Schema.Array(Schema.String),
 });
 export type SakubanPrepareLaunchResult = typeof SakubanPrepareLaunchResult.Type;
@@ -191,6 +195,33 @@ export const SakubanThreadProposalsResult = Schema.Struct({
   files: Schema.Array(SakubanProposalFile),
 });
 export type SakubanThreadProposalsResult = typeof SakubanThreadProposalsResult.Type;
+
+export const SakubanThreadRunTelemetry = Schema.Struct({
+  threadId: ThreadId,
+  runId: Schema.NullOr(RunId),
+  startedAt: Schema.NullOr(Schema.String),
+  completedAt: Schema.NullOr(Schema.String),
+  usageStatus: Schema.NullOr(Schema.Literals(["complete", "partial", "unavailable"])),
+  inputTokens: Schema.NullOr(NonNegativeInt),
+  outputTokens: Schema.NullOr(NonNegativeInt),
+  cachedInputTokens: Schema.NullOr(NonNegativeInt),
+  reasoningTokens: Schema.NullOr(NonNegativeInt),
+  cpuCores: Schema.NullOr(Schema.Number),
+  memoryBytes: Schema.NullOr(NonNegativeInt),
+  latestAssistantPreview: Schema.NullOr(Schema.String),
+});
+export type SakubanThreadRunTelemetry = typeof SakubanThreadRunTelemetry.Type;
+
+export const SakubanGetThreadTelemetryInput = Schema.Struct({
+  projectId: ProjectId,
+  threadIds: Schema.Array(ThreadId).check(Schema.isMaxLength(50)),
+});
+export type SakubanGetThreadTelemetryInput = typeof SakubanGetThreadTelemetryInput.Type;
+
+export const SakubanThreadTelemetryResult = Schema.Struct({
+  entries: Schema.Array(SakubanThreadRunTelemetry),
+});
+export type SakubanThreadTelemetryResult = typeof SakubanThreadTelemetryResult.Type;
 
 export const SakubanGetSectionHistoryInput = Schema.Struct({
   projectId: ProjectId,

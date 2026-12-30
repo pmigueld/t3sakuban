@@ -2,9 +2,9 @@ import { createSakubanEnvironmentAtoms } from "@t3tools/client-runtime/sakuban";
 import { arrayElementsEqual } from "@t3tools/client-runtime/state/entities";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
 import { revisionedQuery } from "@t3tools/client-runtime/state/revisionedQuery";
-import type { ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedProjectRef } from "@t3tools/contracts/environment";
-import type { SakubanProposalFile } from "@t3tools/contracts/sakuban";
+import type { SakubanProposalFile, SakubanThreadRunTelemetry } from "@t3tools/contracts/sakuban";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Atom from "effect/reactivity/Atom";
 
@@ -41,7 +41,7 @@ const proposalRevision = (thread: ProposalThread) =>
   JSON.stringify([thread.worktreePath, thread.branch, thread.latestRun?.completedAt ?? null]);
 
 /** A thread's spec edits, read again when a run of it ends. */
-const threadSpecProposalsAtom = (thread: ProposalThread) =>
+export const threadSpecProposalsAtom = (thread: ProposalThread) =>
   revisionedQuery(
     sakubanEnvironment.threadProposalsQuery({
       environmentId: thread.environmentId,
@@ -81,3 +81,57 @@ export const specEditsAtom = (threads: ReadonlyArray<ProposalThread>) =>
         })),
     ),
   );
+
+type TelemetryThread = Pick<
+  EnvironmentThreadShell,
+  "environmentId" | "projectId" | "id" | "latestRun"
+>;
+
+const EMPTY_THREAD_TELEMETRY: ReadonlyMap<ThreadId, SakubanThreadRunTelemetry> = new Map();
+
+const NO_THREAD_TELEMETRY_ATOM = Atom.make(EMPTY_THREAD_TELEMETRY).pipe(
+  Atom.withLabel("web-sakuban-thread-telemetry:idle"),
+);
+
+const threadTelemetryAtoms = Atom.family((key: string) => {
+  const { environmentId, projectId, threads } = JSON.parse(key) as {
+    environmentId: EnvironmentId;
+    projectId: ProjectId;
+    threads: ReadonlyArray<readonly [ThreadId, string | null, string | null, string | null]>;
+  };
+  const threadIds = threads.map(([id]) => id);
+  const queryAtom = revisionedQuery(
+    sakubanEnvironment.threadTelemetryQuery({
+      environmentId,
+      input: { projectId, threadIds },
+    }),
+    key,
+  );
+  return Atom.make((get): ReadonlyMap<ThreadId, SakubanThreadRunTelemetry> => {
+    const result = AsyncResult.getOrElse(get(queryAtom), () => null);
+    if (!result || result.entries.length === 0) return EMPTY_THREAD_TELEMETRY;
+    return new Map(result.entries.map((entry) => [entry.threadId, entry]));
+  }).pipe(Atom.withLabel("web-sakuban-thread-telemetry"));
+});
+
+export const sakubanThreadTelemetryAtom = (
+  environmentId: EnvironmentId,
+  projectId: ProjectId,
+  threads: ReadonlyArray<TelemetryThread>,
+) => {
+  if (threads.length === 0) return NO_THREAD_TELEMETRY_ATOM;
+  return threadTelemetryAtoms(
+    JSON.stringify({
+      environmentId,
+      projectId,
+      threads: threads
+        .slice(0, 50)
+        .map((thread) => [
+          thread.id,
+          thread.latestRun?.runId ?? null,
+          thread.latestRun?.status ?? null,
+          thread.latestRun?.completedAt ?? null,
+        ]),
+    }),
+  );
+};

@@ -4822,6 +4822,7 @@ const layerWsRpc = (
           [WS_METHODS.sakubanCompileContext]: (input) => sakuban.compileContext(input),
           [WS_METHODS.sakubanPrepareLaunch]: (input) => sakuban.prepareLaunch(input),
           [WS_METHODS.sakubanGetThreadProposals]: (input) => sakuban.getThreadProposals(input),
+          [WS_METHODS.sakubanGetThreadTelemetry]: (input) => sakuban.getThreadTelemetry(input),
           [WS_METHODS.sakubanGetSectionHistory]: (input) => sakuban.getSectionHistory(input),
           [WS_METHODS.sakubanCheckpoint]: (input) => sakuban.checkpoint(input),
           [WS_METHODS.filesystemBrowse]: (input) =>

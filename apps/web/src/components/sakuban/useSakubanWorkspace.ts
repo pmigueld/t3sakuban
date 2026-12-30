@@ -67,7 +67,9 @@ export interface SakubanWorkspaceController {
   readonly addSiblingSection: (ref: string, position: "above" | "below") => Promise<string | null>;
   readonly addChildSection: (ref: string) => Promise<string | null>;
   readonly addFirstSection: (chapterKey: string) => Promise<string | null>;
-  readonly deleteSectionByRef: (ref: string) => Promise<boolean>;
+  readonly deleteSectionByRef: (
+    ref: string,
+  ) => Promise<{ readonly deleted: boolean; readonly nextRef: string | null }>;
   readonly moveSectionSibling: (ref: string, dir: "up" | "down") => Promise<boolean>;
   readonly relocateCard: (
     fromRef: string,
@@ -271,16 +273,20 @@ export function useSakubanWorkspace(input: UseSakubanWorkspaceInput): SakubanWor
     const trimmedBody = body.replace(/\s+$/, "");
     const nextSource = trimmedBody.length > 0 ? `${heading}\n\n${trimmedBody}` : heading;
     const nextContent = replaceSectionSource(chapter, section, nextSource);
+    const nextRef =
+      findSectionRefAtLine(chapter.path, nextContent, section.headingLine) ?? section.ref;
     const written = await commitWrite({
       path: chapter.path,
       content: nextContent,
       baseHash: chapter.hash,
       beforeContent: chapter.content,
       selectedRefBefore: section.ref,
-      selectedRefAfter: section.ref,
+      selectedRefAfter: nextRef,
       label: gt`Edit ${{ title: trimmedTitle }}`,
     });
-    return written ? section.ref : null;
+    return written
+      ? (findSectionRefAtLine(written.path, written.content, section.headingLine) ?? section.ref)
+      : null;
   };
 
   const setStatus = async (ref: string, status: SectionStatus | null): Promise<boolean> => {
@@ -373,21 +379,38 @@ export function useSakubanWorkspace(input: UseSakubanWorkspaceInput): SakubanWor
     return written ? newRef : null;
   };
 
-  const deleteSectionByRef = async (ref: string): Promise<boolean> => {
+  const deleteSectionByRef = async (
+    ref: string,
+  ): Promise<{ readonly deleted: boolean; readonly nextRef: string | null }> => {
     const found = findChapterAndSection(ref);
-    if (!found) return false;
+    if (!found) return { deleted: false, nextRef: null };
     const { chapter, section } = found;
     const nextContent = deleteSection(chapter, section);
+    const siblings = chapter.sections.filter((s) => s.parentId === section.parentId);
+    const siblingIdx = siblings.findIndex((s) => s.ref === section.ref);
+    const parentRef =
+      section.parentId !== null
+        ? (chapter.sections.find((s) => s.id === section.parentId)?.ref ?? null)
+        : null;
+    const nextRef =
+      (siblingIdx >= 0 ? siblings[siblingIdx + 1]?.ref : undefined) ??
+      (siblingIdx > 0 ? siblings[siblingIdx - 1]?.ref : undefined) ??
+      parentRef ??
+      buildWorkspace([{ path: chapter.path, content: nextContent, hash: "", mtimeMs: 0 }])
+        .sections[0]?.ref ??
+      workspace?.chapters.find((c) => c.key !== chapter.key && c.sections.length > 0)?.sections[0]
+        ?.ref ??
+      null;
     const written = await commitWrite({
       path: chapter.path,
       content: nextContent,
       baseHash: chapter.hash,
       beforeContent: chapter.content,
       selectedRefBefore: section.ref,
-      selectedRefAfter: null,
+      selectedRefAfter: nextRef,
       label: gt`Delete ${{ title: section.title }}`,
     });
-    return written !== null;
+    return written !== null ? { deleted: true, nextRef } : { deleted: false, nextRef: null };
   };
 
   const moveSectionSibling = async (ref: string, dir: "up" | "down"): Promise<boolean> => {

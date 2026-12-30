@@ -52,6 +52,9 @@ export interface SakubanColumnsCanvasProps {
   readonly scope: RunScope;
   readonly contextHighlight: boolean;
   readonly saving?: boolean;
+  readonly canWrite?: boolean;
+  readonly editorKeyPrefix?: string | undefined;
+  readonly onEditorDirtyChange?: ((dirty: boolean) => void) | undefined;
   /** Changing it lines the columns up again, and takes focus nothing else has. */
   readonly revealKey?: string;
   readonly showTrail?: boolean;
@@ -141,6 +144,9 @@ export function SakubanColumnsCanvas({
   scope,
   contextHighlight,
   saving = false,
+  canWrite = true,
+  editorKeyPrefix,
+  onEditorDirtyChange,
   revealKey = "",
   showTrail = true,
   onSelectSection,
@@ -234,19 +240,24 @@ export function SakubanColumnsCanvas({
 
     const mod = event.metaKey || event.ctrlKey;
 
-    if (mod && event.key === "Enter") {
+    if (canWrite && mod && event.key === "Enter") {
       event.preventDefault();
       void onAddSibling?.(selected.ref, event.shiftKey ? "above" : "below");
       return;
     }
 
-    if (mod && event.key === "ArrowRight") {
+    if (canWrite && mod && event.key === "ArrowRight") {
       event.preventDefault();
       void onAddChild?.(selected.ref);
       return;
     }
 
-    if (!mod && event.altKey && (event.key === "ArrowUp" || event.key === "ArrowDown")) {
+    if (
+      canWrite &&
+      !mod &&
+      event.altKey &&
+      (event.key === "ArrowUp" || event.key === "ArrowDown")
+    ) {
       event.preventDefault();
       void onMoveSibling?.(selected.ref, event.key === "ArrowUp" ? "up" : "down");
       return;
@@ -283,6 +294,7 @@ export function SakubanColumnsCanvas({
     }
 
     if (event.key === "Enter") {
+      if (!canWrite) return;
       event.preventDefault();
       onStartEdit(selected.ref);
     }
@@ -295,7 +307,7 @@ export function SakubanColumnsCanvas({
   };
 
   const handleCardDoubleClick = (event: MouseEvent<HTMLElement>) => {
-    if (!isOwnClick(event) || !selected) return;
+    if (!canWrite || !isOwnClick(event) || !selected) return;
     window.getSelection()?.removeAllRanges();
     onStartEdit(selected.ref);
   };
@@ -309,7 +321,7 @@ export function SakubanColumnsCanvas({
   };
 
   const handleCardDragOver = (event: DragEvent<HTMLElement>, target: Section) => {
-    if (!draggingRef || draggingRef === target.ref || !onRelocateCard) return;
+    if (!canWrite || !draggingRef || draggingRef === target.ref || !onRelocateCard) return;
     event.preventDefault();
     const placement = computeDropPlacement(event);
     const fromSection = getSection(workspace, draggingRef);
@@ -334,7 +346,7 @@ export function SakubanColumnsCanvas({
     const preview = dropPreview;
     setDraggingRef(null);
     setDropPreview(null);
-    if (!sourceRef || !preview || !preview.allowed || sourceRef === target.ref) return;
+    if (!canWrite || !sourceRef || !preview || !preview.allowed || sourceRef === target.ref) return;
     void onRelocateCard?.(sourceRef, target.ref, preview.placement);
   };
 
@@ -399,7 +411,7 @@ export function SakubanColumnsCanvas({
                       <span dir="ltr" className="truncate font-mono text-2xs text-muted-foreground">
                         {group.label}
                       </span>
-                      {group.sections.length === 0 && onAddFirstSection ? (
+                      {group.sections.length === 0 && canWrite && onAddFirstSection ? (
                         <Button
                           size="micro"
                           variant="ghost-muted"
@@ -487,9 +499,13 @@ export function SakubanColumnsCanvas({
                         {isCardEditing ? (
                           <div className="px-5 py-3">
                             <SakubanSectionEditor
+                              key={`${editorKeyPrefix ?? ""}:${section.ref}`}
                               section={section}
                               workspace={workspace}
                               saving={saving}
+                              {...(onEditorDirtyChange
+                                ? { onDirtyChange: onEditorDirtyChange }
+                                : {})}
                               onSave={(title, body) => onSaveSection(section.ref, title, body)}
                               onCancel={onCancelEdit}
                             />
@@ -504,7 +520,7 @@ export function SakubanColumnsCanvas({
                             )}
                           >
                             <div className="flex min-w-0 items-start gap-2">
-                              {onRelocateCard ? (
+                              {canWrite && onRelocateCard ? (
                                 <span
                                   draggable
                                   onDragStart={(event) => {
@@ -548,7 +564,7 @@ export function SakubanColumnsCanvas({
                               chapterKey={section.chapterKey}
                               onSelectSection={onSelectSection}
                             />
-                            {isSelected && isEmpty ? (
+                            {isSelected && isEmpty && canWrite ? (
                               <p className="text-sm text-muted-foreground italic">
                                 <T>Double-click or press Enter to write prose…</T>
                               </p>
@@ -564,7 +580,7 @@ export function SakubanColumnsCanvas({
                                 {popoverContent}
                               </div>
                             ) : null}
-                            {onAddSibling ? (
+                            {canWrite && onAddSibling ? (
                               <>
                                 <InsertButton
                                   edge="top"
@@ -584,7 +600,7 @@ export function SakubanColumnsCanvas({
                     );
                   })}
 
-                  {group.slot && onAddChild ? (
+                  {group.slot && canWrite && onAddChild ? (
                     <button
                       ref={slotRef}
                       type="button"

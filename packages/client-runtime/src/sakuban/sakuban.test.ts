@@ -12,6 +12,7 @@ import {
   canApplyUndoEntry,
   commitSpecRedo,
   commitSpecUndo,
+  declinedProposalId,
   EMPTY_UNDO_STACK,
   indexThreadsBySection,
   isSpecThreadDrifted,
@@ -21,7 +22,9 @@ import {
   peekSpecRedo,
   peekSpecUndo,
   pushSpecUndo,
+  rankSearchSections,
   resolveProjectCheckouts,
+  splitProposals,
   type SpecUndoEntry,
 } from "./index.ts";
 
@@ -486,5 +489,61 @@ describe("conflict-safe spec undo stack", () => {
     expect(capped.past).toHaveLength(MAX_SPEC_UNDO_ENTRIES);
     expect(capped.past[0]?.label).toBe("Edit 15");
     expect(peekSpecUndo(capped)?.label).toBe(`Edit ${MAX_SPEC_UNDO_ENTRIES + 14}`);
+  });
+});
+
+describe("rankSearchSections", () => {
+  it("ranks title-prefix matches ahead of title-substring, ref/chapter, and body matches, and respects limit", () => {
+    const content = [
+      "# Overview",
+      "",
+      "## Body Hit",
+      "Mentions auth in the body text.",
+      "",
+      "## User Authentication",
+      "Title includes auth.",
+      "",
+      "## Auth Flow",
+      "Title starts with auth.",
+      "",
+    ].join("\n");
+    const ws = buildWorkspace([
+      { path: "01-spec.md", content, hash: hashText(content), mtimeMs: 1 },
+    ]);
+
+    const ranked = rankSearchSections(ws, "auth");
+    expect(ranked.map((s) => s.title)).toEqual(["Auth Flow", "User Authentication", "Body Hit"]);
+
+    expect(rankSearchSections(ws, "auth", 2).map((s) => s.title)).toEqual([
+      "Auth Flow",
+      "User Authentication",
+    ]);
+    expect(rankSearchSections(null, "auth")).toEqual([]);
+  });
+});
+
+describe("splitProposals", () => {
+  it("partitions pending and declined proposals by thread + key + proposed hash", () => {
+    const base = "# Intro\nOld body.\n";
+    const proposed = "# Intro\nNew body.\n\n## Added\nExtra section.\n";
+    const files = [
+      {
+        path: "01-intro.md",
+        baseContent: base,
+        proposedContent: proposed,
+        currentContent: base,
+      },
+    ];
+    const currentFiles = [{ path: "01-intro.md", content: base, hash: hashText(base), mtimeMs: 1 }];
+
+    const initial = splitProposals(files, currentFiles, "thread-1", new Set());
+    expect(initial.pending).toHaveLength(2);
+    expect(initial.declined).toHaveLength(0);
+
+    const declinedId = declinedProposalId("thread-1", initial.pending[0]!);
+    const filtered = splitProposals(files, currentFiles, "thread-1", new Set([declinedId]));
+    expect(filtered.pending).toHaveLength(1);
+    expect(filtered.declined).toHaveLength(1);
+    expect(filtered.declined[0]?.key).toBe(initial.pending[0]?.key);
   });
 });

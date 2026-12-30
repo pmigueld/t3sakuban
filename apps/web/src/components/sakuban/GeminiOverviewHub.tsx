@@ -7,7 +7,7 @@ import {
 } from "@t3tools/client-runtime/sakuban";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
 import type { ThreadId } from "@t3tools/contracts/baseSchemas";
-import type { SpecWorkspace } from "@t3tools/shared/sakuban";
+import { resolveStoredRef, type SpecWorkspace } from "@t3tools/shared/sakuban";
 import { T, Var } from "gt-react";
 import {
   ArrowUpRightIcon,
@@ -57,9 +57,13 @@ function ThreadRow({
   readonly onOpenCompare: (sectionRef: string, threadIds: ReadonlyArray<ThreadId>) => void;
 }) {
   const origin = getThreadSpecOrigin(thread);
-  const sectionBucket = origin ? threadsBySection.get(origin.sectionRef) : undefined;
+  const resolvedRef = origin
+    ? ((workspace ? resolveStoredRef(workspace, origin.sectionRef)?.ref : undefined) ??
+      origin.sectionRef)
+    : null;
+  const sectionBucket = resolvedRef ? threadsBySection.get(resolvedRef) : undefined;
   const comparableIds =
-    origin && sectionBucket && sectionBucket.all.length >= 2
+    resolvedRef && sectionBucket && sectionBucket.all.length >= 2
       ? sectionBucket.all.slice(0, 4).map((t) => t.id)
       : null;
   const modelLabel = formatModelLabel(thread);
@@ -94,15 +98,15 @@ function ThreadRow({
             ) : null}
           </div>
           <div className="flex flex-wrap items-center gap-1.5 text-2xs text-muted-foreground">
-            {origin ? (
+            {resolvedRef ? (
               <button
                 type="button"
-                onClick={() => onOpenBoard(origin.sectionRef)}
+                onClick={() => onOpenBoard(resolvedRef)}
                 className="inline-flex max-w-full items-center gap-1 rounded bg-muted/60 px-1.5 py-0.5 font-mono text-2xs text-foreground/80 outline-none transition-colors hover:bg-muted focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
               >
                 <span aria-hidden="true">§</span>
                 <span dir="ltr" className="truncate">
-                  {origin.sectionRef}
+                  {resolvedRef}
                 </span>
               </button>
             ) : null}
@@ -124,11 +128,11 @@ function ThreadRow({
       </div>
 
       <div className="flex shrink-0 items-center gap-1.5">
-        {origin && comparableIds ? (
+        {resolvedRef && comparableIds ? (
           <Button
             size="xs"
             variant="ghost"
-            onClick={() => onOpenCompare(origin.sectionRef, comparableIds)}
+            onClick={() => onOpenCompare(resolvedRef, comparableIds)}
           >
             <Columns2Icon />
             <T>Compare</T>

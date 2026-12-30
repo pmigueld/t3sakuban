@@ -1,29 +1,16 @@
-import {
-  cardLights,
-  compileContext,
-  getSection,
-  type RunScope,
-  type SpecWorkspace,
-} from "@t3tools/shared/sakuban";
-import { T } from "gt-react";
+import { getSection, type SpecWorkspace } from "@t3tools/shared/sakuban";
+import { useEffect, useRef } from "react";
 
 import { cn } from "~/lib/utils";
 import { SakubanInlineMarkdown, SakubanMarkdown } from "./SakubanMarkdown";
-import { SakubanSectionEditor } from "./SakubanSectionEditor";
 
 import "./sakubanCanvas.css";
 
 export interface SakubanDocumentViewProps {
   readonly workspace: SpecWorkspace;
   readonly selectedRef: string | null;
-  readonly editingRef: string | null;
-  readonly scope: RunScope;
-  readonly contextHighlight: boolean;
-  readonly saving?: boolean;
+  readonly revealKey: string;
   readonly onSelectSection: (ref: string) => void;
-  readonly onStartEdit: (ref: string) => void;
-  readonly onCancelEdit: () => void;
-  readonly onSaveSection: (ref: string, title: string, body: string) => void | Promise<unknown>;
 }
 
 function headingClass(level: number): string {
@@ -42,21 +29,23 @@ function headingClass(level: number): string {
 export function SakubanDocumentView({
   workspace,
   selectedRef,
-  editingRef,
-  scope,
-  contextHighlight,
-  saving = false,
+  revealKey,
   onSelectSection,
-  onStartEdit,
-  onCancelEdit,
-  onSaveSection,
 }: SakubanDocumentViewProps) {
   const selected = getSection(workspace, selectedRef);
-  const lights = cardLights(workspace, selected?.ref ?? null);
-  const includedSet =
-    contextHighlight && selected
-      ? new Set(compileContext(workspace, selected.ref, scope)?.includedRefs ?? [])
-      : null;
+  const revealRef = selected?.ref ?? null;
+  const sectionRefs = useRef<Map<string, HTMLElement>>(new Map());
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- scrolls the DOM to the section selected via search or wikilink
+  useEffect(() => {
+    if (revealRef === null) return;
+    const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    sectionRefs.current.get(revealRef)?.scrollIntoView({
+      block: "nearest",
+      behavior: reduceMotion ? "auto" : "smooth",
+    });
+    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- a new revealKey scrolls the same section back into view
+  }, [sectionRefs, revealRef, revealKey]);
 
   return (
     <div
@@ -85,46 +74,21 @@ export function SakubanDocumentView({
 
             <div className="flex flex-col gap-4">
               {chapter.sections.map((section) => {
-                const isSelected = section.ref === selected?.ref;
-                const isEditing = section.ref === editingRef;
-                const light = lights.get(section.ref);
-                const dimmed = includedSet !== null && !includedSet.has(section.ref);
-
-                if (isEditing) {
-                  return (
-                    <SakubanSectionEditor
-                      key={section.ref}
-                      section={section}
-                      workspace={workspace}
-                      saving={saving}
-                      onSave={(title, body) => onSaveSection(section.ref, title, body)}
-                      onCancel={onCancelEdit}
-                    />
-                  );
-                }
-
-                const borderAccent = isSelected
-                  ? "border-l-primary bg-muted/35"
-                  : light === "within" || light === "lineage"
-                    ? "border-l-primary/35"
-                    : "border-l-transparent hover:border-l-border";
+                const isSelected = section.ref === revealRef;
 
                 return (
                   <article
                     key={section.ref}
-                    onClick={() => onSelectSection(section.ref)}
-                    onDoubleClick={() => onStartEdit(section.ref)}
-                    onKeyDown={(event) => {
-                      if (event.key === "Enter") {
-                        event.preventDefault();
-                        onStartEdit(section.ref);
+                    ref={(node) => {
+                      if (node) {
+                        sectionRefs.current.set(section.ref, node);
+                      } else {
+                        sectionRefs.current.delete(section.ref);
                       }
                     }}
-                    tabIndex={0}
                     className={cn(
-                      "cursor-pointer rounded-r-lg border-l-2 py-2 pr-3 pl-4 transition-all outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
-                      borderAccent,
-                      dimmed && "opacity-30",
+                      "scroll-my-6 rounded-md px-3 py-2 transition-colors",
+                      isSelected && "bg-muted/25",
                     )}
                   >
                     <h2 className={cn("mb-1.5", headingClass(section.level))}>
@@ -142,11 +106,7 @@ export function SakubanDocumentView({
                         chapterKey={section.chapterKey}
                         onSelectSection={onSelectSection}
                       />
-                    ) : (
-                      <p className="text-xs italic text-muted-foreground/70">
-                        <T>Double-click or press Enter to write prose…</T>
-                      </p>
-                    )}
+                    ) : null}
                   </article>
                 );
               })}

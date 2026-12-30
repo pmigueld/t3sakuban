@@ -1,4 +1,8 @@
 import {
+  atomCommandFailureMessage,
+  isAtomCommandInterrupted,
+} from "@t3tools/client-runtime/state/runtime";
+import {
   CommandId,
   GitRefName,
   TrimmedNonEmptyString,
@@ -11,7 +15,8 @@ import type { ProviderInteractionMode, RuntimeMode } from "@t3tools/contracts/pr
 import type { SakubanPrepareLaunchResult, SakubanRunScope } from "@t3tools/contracts/sakuban";
 import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
-import { part, plural, useGT } from "gt-react";
+import * as Cause from "effect/Cause";
+import { getMessages, part, plural, useGT } from "gt-react";
 import { useState } from "react";
 
 import { toastManager } from "~/components/ui/toast";
@@ -33,6 +38,8 @@ export interface SakubanLaunchRequest {
   readonly models: ReadonlyArray<ModelSelection>;
   readonly runtimeMode?: RuntimeMode;
   readonly interactionMode?: ProviderInteractionMode;
+  readonly expectedRevision?: string | undefined;
+  readonly onRevisionMismatch?: (() => void) | undefined;
 }
 
 export interface SakubanLaunchResult {
@@ -60,15 +67,34 @@ export function useSakubanLaunch(input: UseSakubanLaunchInput) {
         projectId,
         sectionRef: TrimmedNonEmptyString.make(request.sectionRef),
         scope: request.scope,
+        ...(request.expectedRevision
+          ? { expectedRevision: TrimmedNonEmptyString.make(request.expectedRevision) }
+          : {}),
       },
     });
 
     if (preparedResult._tag === "Failure") {
       setLaunching(false);
-      toastManager.add({
-        title: gt`Failed to start spec run`,
-        type: "error",
-      });
+      const failure = Cause.squash(preparedResult.cause);
+      const isRevisionMismatch =
+        typeof failure === "object" &&
+        failure !== null &&
+        "code" in failure &&
+        failure.code === "revision_mismatch";
+      if (isRevisionMismatch) {
+        request.onRevisionMismatch?.();
+        toastManager.add({
+          title: gt`Spec changed since preview`,
+          description: gt`Refreshed the latest spec. Review the updated section and start again.`,
+          type: "warning",
+        });
+      } else if (!isAtomCommandInterrupted(preparedResult)) {
+        toastManager.add({
+          title: gt`Failed to start spec run`,
+          description: atomCommandFailureMessage(preparedResult, await getMessages()),
+          type: "error",
+        });
+      }
       return { createdThreadIds: [], failedCount: request.models.length, prepared: null };
     }
 

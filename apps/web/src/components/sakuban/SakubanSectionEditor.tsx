@@ -3,6 +3,7 @@ import { T, useGT } from "gt-react";
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 
 import { Button } from "~/components/ui/button";
+import { isMacPlatform } from "~/lib/utils";
 
 export interface SakubanSectionEditorProps {
   readonly section: Section;
@@ -10,6 +11,7 @@ export interface SakubanSectionEditorProps {
   readonly saving?: boolean;
   readonly onSave: (title: string, body: string) => void | Promise<unknown>;
   readonly onCancel: () => void;
+  readonly onDirtyChange?: (dirty: boolean) => void;
 }
 
 function activeWikilinkQuery(
@@ -30,6 +32,7 @@ export function SakubanSectionEditor({
   saving = false,
   onSave,
   onCancel,
+  onDirtyChange,
 }: SakubanSectionEditorProps) {
   const gt = useGT();
   const [title, setTitle] = useState(section.title);
@@ -42,6 +45,15 @@ export function SakubanSectionEditor({
   const bodyRef = useRef<HTMLTextAreaElement | null>(null);
 
   const isDirty = title !== section.title || body !== section.body;
+  const isMac = isMacPlatform(navigator.platform);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- notifies the parent page when editor dirty state changes so navigation and Escape guards can protect unsaved edits
+  useEffect(() => {
+    onDirtyChange?.(isDirty);
+    return () => {
+      onDirtyChange?.(false);
+    };
+  }, [isDirty, onDirtyChange]);
 
   const resizeBody = (el: HTMLTextAreaElement | null) => {
     if (!el) return;
@@ -219,12 +231,14 @@ export function SakubanSectionEditor({
         <span className="text-2xs text-muted-foreground">
           {confirmDiscard ? (
             <T>Unsaved changes. Press Esc again to discard.</T>
-          ) : (
+          ) : isMac ? (
             <T>⌘↵ save · Esc cancel</T>
+          ) : (
+            <T>Ctrl+↵ save · Esc cancel</T>
           )}
         </span>
         <div className="flex items-center gap-1.5">
-          <Button size="xs" variant="ghost" onClick={onCancel} disabled={saving}>
+          <Button size="xs" variant="ghost" onClick={requestClose} disabled={saving}>
             <T>Cancel</T>
           </Button>
           <Button

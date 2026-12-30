@@ -1,9 +1,16 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, expect, it } from "@effect/vitest";
-import { ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
-import type { OrchestrationV2ThreadShell } from "@t3tools/contracts/orchestrationV2";
+import { ProjectId, RunAttemptId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type {
+  OrchestrationV2ConversationMessage,
+  OrchestrationV2ProviderTurn,
+  OrchestrationV2Run,
+  OrchestrationV2RunAttempt,
+  OrchestrationV2ThreadShell,
+} from "@t3tools/contracts/orchestrationV2";
 import type { Project } from "@t3tools/contracts/project";
 import * as SecureRandom from "effect/crypto/SecureRandom";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
@@ -49,10 +56,19 @@ const createTempGitRepo = Effect.fn("SakubanService.test.createTempGitRepo")(fun
   return dir;
 });
 
+interface MockThreadRecords {
+  readonly runs: ReadonlyArray<Partial<OrchestrationV2Run>>;
+  readonly attempts: ReadonlyArray<Partial<OrchestrationV2RunAttempt>>;
+  readonly providerTurns: ReadonlyArray<Partial<OrchestrationV2ProviderTurn>>;
+  readonly messages: ReadonlyArray<Partial<OrchestrationV2ConversationMessage>>;
+}
+
 function makeSakubanLayer(
   projectId: ProjectId,
   workspaceRoot: string,
   thread: Partial<OrchestrationV2ThreadShell> | null = null,
+  recordsByThreadId?: ReadonlyMap<ThreadId, MockThreadRecords>,
+  threadsById?: ReadonlyMap<ThreadId, Partial<OrchestrationV2ThreadShell>>,
 ) {
   const project = {
     id: projectId,
@@ -66,7 +82,17 @@ function makeSakubanLayer(
   } as unknown as ProjectService.ProjectService["Service"]);
 
   const threadLayer = Layer.succeed(ThreadManagementService.ThreadManagementService, {
-    getThreadShell: () => Effect.succeed(thread as OrchestrationV2ThreadShell | null),
+    getThreadShell: (threadId: ThreadId) =>
+      Effect.succeed((threadsById?.get(threadId) ?? thread) as OrchestrationV2ThreadShell | null),
+    getThreadRecords: (threadId: ThreadId) => {
+      const records = recordsByThreadId?.get(threadId) ?? {
+        runs: [],
+        attempts: [],
+        providerTurns: [],
+        messages: [],
+      };
+      return Effect.succeed(records);
+    },
   } as unknown as ThreadManagementService.ThreadManagementService["Service"]);
 
   return SakubanService.layer.pipe(Layer.provide(projectLayer), Layer.provide(threadLayer));
@@ -319,5 +345,147 @@ describe("SakubanService", () => {
       );
       expect(withMissingBranch.files).toEqual([]);
     }).pipe(Effect.provide(BaseTestLayer)),
+  );
+
+  it.effect(
+    "getThreadTelemetry aggregates latest-run usage, avoids leaking prior runs, and bounds preview",
+    () =>
+      Effect.gen(function* () {
+        const repo = yield* createTempGitRepo();
+        const projectId = ProjectId.make("proj-telemetry");
+        const threadMulti = ThreadId.make("thread-multi");
+        const threadNewRun = ThreadId.make("thread-new-run");
+        const threadUnavailable = ThreadId.make("thread-unavailable");
+
+        const run1 = RunId.make("run-1");
+        const run2 = RunId.make("run-2");
+        const run3 = RunId.make("run-3");
+        const attempt1a = RunAttemptId.make("attempt-1a");
+        const attempt1b = RunAttemptId.make("attempt-1b");
+        const attemptOld = RunAttemptId.make("attempt-old");
+        const attempt3 = RunAttemptId.make("attempt-3");
+        const startedAt = DateTime.makeUnsafe("2026-01-01T10:00:00.000Z");
+        const completedAt = DateTime.makeUnsafe("2026-01-01T10:05:00.000Z");
+        const longText = "A".repeat(450);
+
+        const threadsById = new Map<ThreadId, Partial<OrchestrationV2ThreadShell>>([
+          [threadMulti, { id: threadMulti, projectId }],
+          [threadNewRun, { id: threadNewRun, projectId }],
+          [threadUnavailable, { id: threadUnavailable, projectId }],
+        ]);
+
+        const recordsByThreadId = new Map<ThreadId, MockThreadRecords>([
+          [
+            threadMulti,
+            {
+              runs: [{ id: run1, startedAt, completedAt }],
+              attempts: [
+                { id: attempt1a, runId: run1 },
+                { id: attempt1b, runId: run1 },
+              ],
+              providerTurns: [
+                {
+                  runAttemptId: attempt1a,
+                  turnTokenUsage: {
+                    usageScope: "main_agent",
+                    hasSubagents: false,
+                    usageStatus: "complete",
+                    inputTokens: 1200,
+                    outputTokens: 300,
+                    cachedInputTokens: 400,
+                  },
+                },
+                {
+                  runAttemptId: attempt1b,
+                  turnTokenUsage: {
+                    usageScope: "main_agent",
+                    hasSubagents: false,
+                    usageStatus: "partial",
+                    inputTokens: 800,
+                    outputTokens: 200,
+                    reasoningTokens: 150,
+                  },
+                },
+              ],
+              messages: [
+                { role: "user", text: "Do the thing" },
+                { role: "assistant", text: longText },
+              ],
+            },
+          ],
+          [
+            threadNewRun,
+            {
+              runs: [{ id: run2, startedAt, completedAt: null }],
+              attempts: [{ id: attemptOld, runId: run1 }],
+              providerTurns: [
+                {
+                  runAttemptId: attemptOld,
+                  turnTokenUsage: {
+                    usageScope: "main_agent",
+                    hasSubagents: false,
+                    usageStatus: "complete",
+                    inputTokens: 9999,
+                    outputTokens: 8888,
+                  },
+                },
+              ],
+              messages: [],
+            },
+          ],
+          [
+            threadUnavailable,
+            {
+              runs: [{ id: run3, startedAt, completedAt }],
+              attempts: [{ id: attempt3, runId: run3 }],
+              providerTurns: [
+                {
+                  runAttemptId: attempt3,
+                  turnTokenUsage: {
+                    usageScope: "main_agent",
+                    hasSubagents: false,
+                    usageStatus: "unavailable",
+                  },
+                },
+              ],
+              messages: [{ role: "assistant", text: "Done." }],
+            },
+          ],
+        ]);
+
+        const result = yield* SakubanService.SakubanService.pipe(
+          Effect.flatMap((sakuban) =>
+            sakuban.getThreadTelemetry({
+              projectId,
+              threadIds: [threadMulti, threadNewRun, threadUnavailable],
+            }),
+          ),
+          Effect.provide(makeSakubanLayer(projectId, repo, null, recordsByThreadId, threadsById)),
+        );
+
+        expect(result.entries).toHaveLength(3);
+
+        const multi = result.entries.find((e) => e.threadId === threadMulti)!;
+        expect(multi.runId).toBe(run1);
+        expect(multi.usageStatus).toBe("partial");
+        expect(multi.inputTokens).toBe(2000);
+        expect(multi.outputTokens).toBe(500);
+        expect(multi.cachedInputTokens).toBe(400);
+        expect(multi.reasoningTokens).toBe(150);
+        expect(multi.latestAssistantPreview).toHaveLength(400);
+        expect(multi.latestAssistantPreview?.endsWith("…")).toBe(true);
+
+        const fresh = result.entries.find((e) => e.threadId === threadNewRun)!;
+        expect(fresh.runId).toBe(run2);
+        expect(fresh.usageStatus).toBeNull();
+        expect(fresh.inputTokens).toBeNull();
+        expect(fresh.outputTokens).toBeNull();
+
+        const unavail = result.entries.find((e) => e.threadId === threadUnavailable)!;
+        expect(unavail.usageStatus).toBe("unavailable");
+        expect(unavail.inputTokens).toBeNull();
+        expect(unavail.outputTokens).toBeNull();
+        expect(unavail.latestAssistantPreview).toBe("Done.");
+      }).pipe(Effect.provide(BaseTestLayer)),
   );
 });

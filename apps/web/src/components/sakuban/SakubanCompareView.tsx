@@ -1,6 +1,6 @@
+import { useAtomValue } from "@effect/atom-react";
 import { isSpecThreadDrifted, isSpecThreadSteered } from "@t3tools/client-runtime/sakuban";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
-import { resolveThreadListRowStatus } from "@t3tools/client-runtime/state/thread-status";
 import type { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { Section, SpecFileData, SpecWorkspace } from "@t3tools/shared/sakuban";
 import { T } from "gt-react";
@@ -9,9 +9,11 @@ import { useState } from "react";
 
 import { Badge } from "~/components/ui/badge";
 import { Button } from "~/components/ui/button";
+import { sakubanThreadTelemetryAtom } from "~/state/sakuban";
 import { SakubanMarkdown } from "./SakubanMarkdown";
 import { SakubanProposalReview } from "./SakubanProposalReview";
 import { SakubanRunMetrics } from "./SakubanRunTelemetry";
+import { SakubanThreadDot, SakubanThreadStatusLabel } from "./SakubanThreadStatus";
 
 export interface SakubanCompareViewProps {
   readonly environmentId: EnvironmentId;
@@ -39,6 +41,7 @@ export function SakubanCompareView({
   const [openProposalThreadIds, setOpenProposalThreadIds] = useState<ReadonlySet<string>>(
     new Set(),
   );
+  const telemetryById = useAtomValue(sakubanThreadTelemetryAtom(environmentId, projectId, threads));
 
   const toggleProposals = (threadId: string) => {
     setOpenProposalThreadIds((prev) => {
@@ -81,10 +84,13 @@ export function SakubanCompareView({
           </div>
         ) : (
           threads.map((thread) => {
-            const status = resolveThreadListRowStatus(thread);
+            const telemetry = telemetryById.get(thread.id) ?? null;
             const steered = isSpecThreadSteered(thread);
             const drifted = isSpecThreadDrifted(thread, workspace);
             const showingProposals = openProposalThreadIds.has(thread.id);
+            const assistantPreview = telemetry?.latestAssistantPreview?.trim() ?? "";
+            const isWorking =
+              thread.latestRun?.status === "running" || thread.runtime?.status === "running";
 
             return (
               <div
@@ -96,10 +102,11 @@ export function SakubanCompareView({
                     <span className="truncate text-sm font-semibold text-foreground">
                       {thread.modelSelection.model}
                     </span>
-                    <div className="flex flex-wrap items-center gap-1">
-                      <Badge size="sm" variant="secondary">
-                        {status}
-                      </Badge>
+                    <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                      <span className="inline-flex items-center gap-1.5">
+                        <SakubanThreadDot thread={thread} />
+                        <SakubanThreadStatusLabel thread={thread} />
+                      </span>
                       {steered ? (
                         <Badge size="sm" variant="info">
                           <T>Steered</T>
@@ -111,7 +118,7 @@ export function SakubanCompareView({
                         </Badge>
                       ) : null}
                     </div>
-                    <SakubanRunMetrics thread={thread} variant="detailed" />
+                    <SakubanRunMetrics thread={thread} telemetry={telemetry} variant="detailed" />
                   </div>
                   <Button size="xs" variant="outline" onClick={() => onOpenThread(thread.id)}>
                     <T>Open chat</T>
@@ -120,7 +127,23 @@ export function SakubanCompareView({
                 </div>
 
                 <div className="rounded-lg border border-border/70 bg-card p-3 text-xs leading-relaxed text-foreground/90">
-                  {thread.title || <T>Waiting for assistant output…</T>}
+                  {assistantPreview.length > 0 ? (
+                    <p className="whitespace-pre-wrap wrap-anywhere">{assistantPreview}</p>
+                  ) : (
+                    <div className="flex flex-col gap-1">
+                      <span className="text-2xs font-medium text-muted-foreground">
+                        <T>Thread</T>
+                      </span>
+                      {thread.title ? (
+                        <span className="text-foreground">{thread.title}</span>
+                      ) : null}
+                      {isWorking ? (
+                        <span className="text-muted-foreground">
+                          <T>Waiting for first reply…</T>
+                        </span>
+                      ) : null}
+                    </div>
+                  )}
                 </div>
 
                 <div className="flex flex-col gap-2">
@@ -132,11 +155,10 @@ export function SakubanCompareView({
                   </div>
                   {showingProposals ? (
                     <SakubanProposalReview
-                      environmentId={environmentId}
-                      projectId={projectId}
-                      threadId={thread.id}
+                      key={`${environmentId}:${thread.id}`}
+                      thread={thread}
                       currentFiles={files}
-                      onApplied={onProposalApplied}
+                      onApplied={onProposalApplied ?? (() => {})}
                     />
                   ) : null}
                 </div>

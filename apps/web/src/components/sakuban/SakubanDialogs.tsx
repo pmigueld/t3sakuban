@@ -1,3 +1,4 @@
+import { useAtomValue } from "@effect/atom-react";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
 import type { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { Section, SpecFileData } from "@t3tools/shared/sakuban";
@@ -44,6 +45,7 @@ export function SakubanHistorySheet({
   const gt = useGT();
   const [message, setMessage] = useState("");
   const [committing, setCommitting] = useState(false);
+  const canCheckpoint = useAtomValue(sakubanEnvironment.checkpoint.permissionAtom(environmentId));
 
   const historyQuery = useEnvironmentQuery(
     open && section !== null
@@ -60,7 +62,7 @@ export function SakubanHistorySheet({
 
   const handleCommit = async () => {
     const trimmed = message.trim();
-    if (!trimmed || committing) return;
+    if (!canCheckpoint || !trimmed || committing) return;
     setCommitting(true);
     const ok = await onCheckpoint(trimmed);
     setCommitting(false);
@@ -109,28 +111,34 @@ export function SakubanHistorySheet({
                   </li>
                 ))}
               </ul>
-              <form
-                className="mt-1 flex items-center gap-1.5"
-                onSubmit={(event) => {
-                  event.preventDefault();
-                  void handleCommit();
-                }}
-              >
-                <Input
-                  size="sm"
-                  placeholder={gt`Checkpoint commit message…`}
-                  value={message}
-                  onChange={(event) => setMessage(event.target.value)}
-                  disabled={committing}
-                />
-                <Button
-                  type="submit"
-                  size="sm"
-                  disabled={committing || message.trim().length === 0}
+              {canCheckpoint ? (
+                <form
+                  className="mt-1 flex items-center gap-1.5"
+                  onSubmit={(event) => {
+                    event.preventDefault();
+                    void handleCommit();
+                  }}
                 >
-                  {committing ? <T>Committing…</T> : <T>Commit</T>}
-                </Button>
-              </form>
+                  <Input
+                    size="sm"
+                    placeholder={gt`Checkpoint commit message…`}
+                    value={message}
+                    onChange={(event) => setMessage(event.target.value)}
+                    disabled={committing}
+                  />
+                  <Button
+                    type="submit"
+                    size="sm"
+                    disabled={committing || message.trim().length === 0}
+                  >
+                    {committing ? <T>Committing…</T> : <T>Commit</T>}
+                  </Button>
+                </form>
+              ) : (
+                <p className="text-2xs text-muted-foreground">
+                  <T>Read-only access: you cannot create checkpoint commits on this environment.</T>
+                </p>
+              )}
             </div>
           ) : (
             <div className="rounded-lg border border-border/60 bg-muted/20 px-3 py-2 text-xs text-muted-foreground">
@@ -152,7 +160,14 @@ export function SakubanHistorySheet({
               )}
             </h3>
 
-            {historyQuery.isPending ? (
+            {historyQuery.error && !historyQuery.data ? (
+              <div className="flex flex-col items-start gap-2 rounded-lg border border-destructive/30 bg-destructive/5 p-3">
+                <p className="text-xs text-destructive-foreground">{historyQuery.error}</p>
+                <Button size="xs" variant="outline" onClick={() => historyQuery.refresh()}>
+                  <T>Retry</T>
+                </Button>
+              </div>
+            ) : historyQuery.isPending ? (
               <p className="text-xs text-muted-foreground">
                 <T>Loading history…</T>
               </p>
@@ -218,7 +233,6 @@ export function SakubanProposalsSheet({
   open,
   onOpenChange,
   environmentId,
-  projectId,
   section,
   threads,
   selectedThreadId,
@@ -229,7 +243,6 @@ export function SakubanProposalsSheet({
   readonly open: boolean;
   readonly onOpenChange: (open: boolean) => void;
   readonly environmentId: EnvironmentId;
-  readonly projectId: ProjectId;
   readonly section: Section | null;
   readonly threads: ReadonlyArray<EnvironmentThreadShell>;
   readonly selectedThreadId: ThreadId | null;
@@ -237,10 +250,10 @@ export function SakubanProposalsSheet({
   readonly currentFiles: ReadonlyArray<SpecFileData>;
   readonly onApplied?: (() => void) | undefined;
 }) {
-  const activeThreadId =
-    selectedThreadId !== null && threads.some((t) => t.id === selectedThreadId)
-      ? selectedThreadId
-      : (threads[0]?.id ?? null);
+  const activeThread =
+    (selectedThreadId !== null ? threads.find((t) => t.id === selectedThreadId) : undefined) ??
+    threads[0] ??
+    null;
 
   return (
     <Sheet open={open} onOpenChange={onOpenChange}>
@@ -259,20 +272,19 @@ export function SakubanProposalsSheet({
                 <ProposalThreadTab
                   key={thread.id}
                   thread={thread}
-                  selected={thread.id === activeThreadId}
+                  selected={thread.id === activeThread?.id}
                   onSelect={() => onSelectThread(thread.id)}
                 />
               ))}
             </div>
           ) : null}
 
-          {activeThreadId ? (
+          {activeThread ? (
             <SakubanProposalReview
-              environmentId={environmentId}
-              projectId={projectId}
-              threadId={activeThreadId}
+              key={`${environmentId}:${activeThread.id}`}
+              thread={activeThread}
               currentFiles={currentFiles}
-              onApplied={onApplied}
+              onApplied={onApplied ?? (() => {})}
             />
           ) : (
             <p className="text-xs text-muted-foreground">

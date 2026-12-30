@@ -9,6 +9,7 @@ import {
   type SakubanDeleteChapterResult,
   type SakubanGetSectionHistoryInput,
   type SakubanGetThreadProposalsInput,
+  type SakubanGetThreadTelemetryInput,
   type SakubanGetWorkspaceInput,
   type SakubanGitState,
   SakubanOperationError,
@@ -21,6 +22,8 @@ import {
   type SakubanSectionVersion,
   type SakubanSpecFile,
   type SakubanThreadProposalsResult,
+  type SakubanThreadRunTelemetry,
+  type SakubanThreadTelemetryResult,
   type SakubanWorkspaceSnapshot,
   type SakubanWriteChapterInput,
   type SakubanWriteChapterResult,
@@ -41,6 +44,7 @@ import {
 } from "@t3tools/shared/sakuban";
 import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
@@ -51,6 +55,7 @@ import * as Schema from "effect/Schema";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as ProcessRunner from "../processRunner.ts";
 import * as ProjectService from "../project/ProjectService.ts";
+import * as HostResources from "../resourceTelemetry/HostResources.ts";
 
 const DEFAULT_SPEC_DIR = "spec";
 const CONFIG_FILE_NAME = "sakuban.config.json";
@@ -93,6 +98,9 @@ export class SakubanService extends Context.Service<
     readonly getThreadProposals: (
       input: SakubanGetThreadProposalsInput,
     ) => Effect.Effect<SakubanThreadProposalsResult, SakubanOperationError>;
+    readonly getThreadTelemetry: (
+      input: SakubanGetThreadTelemetryInput,
+    ) => Effect.Effect<SakubanThreadTelemetryResult, SakubanOperationError>;
     readonly getSectionHistory: (
       input: SakubanGetSectionHistoryInput,
     ) => Effect.Effect<SakubanSectionHistoryResult, SakubanOperationError>;
@@ -156,6 +164,7 @@ const make = Effect.gen(function* () {
   const threads = yield* ThreadManagementService.ThreadManagementService;
   const processRunner = yield* ProcessRunner.ProcessRunner;
   const secureRandom = yield* SecureRandom.SecureRandom;
+  const hostResources = yield* Effect.serviceOption(HostResources.HostResources);
 
   const runGit = Effect.fnUntraced(function* (
     cwd: string,
@@ -749,7 +758,6 @@ const make = Effect.gen(function* () {
       revision: compiled.revision,
       text: compiled.text,
       chars: compiled.chars,
-      tokensEstimate: compiled.tokensEstimate,
       parts: compiled.parts,
       includedRefs: compiled.includedRefs,
       coveredRefs: compiled.coveredRefs,
@@ -810,7 +818,6 @@ const make = Effect.gen(function* () {
       scope: compiled.scope,
       promptText: compiled.text,
       chars: compiled.chars,
-      tokensEstimate: compiled.tokensEstimate,
       coveredRefs: compiled.coveredRefs,
     };
   });
@@ -892,6 +899,155 @@ const make = Effect.gen(function* () {
       specDir,
       files,
     };
+  });
+
+  const getThreadTelemetry: SakubanService["Service"]["getThreadTelemetry"] = Effect.fn(
+    "SakubanService.getThreadTelemetry",
+  )(function* (input) {
+    const uniqueThreadIds = [...new Set(input.threadIds)];
+    if (uniqueThreadIds.length === 0) {
+      return { entries: [] };
+    }
+
+    const agentUsage = Option.isSome(hostResources)
+      ? yield* hostResources.value.readAgentUsage.pipe(Effect.orElseSucceed(() => []))
+      : [];
+    const usageByThreadId = new Map<string, { memoryBytes: number; cpuCores: number | null }>();
+    for (const entry of agentUsage) {
+      if (entry.threadId === null) continue;
+      const prev = usageByThreadId.get(entry.threadId);
+      if (prev === undefined) {
+        usageByThreadId.set(entry.threadId, {
+          memoryBytes: entry.memoryBytes,
+          cpuCores: entry.cpuCores,
+        });
+      } else {
+        prev.memoryBytes += entry.memoryBytes;
+        if (entry.cpuCores !== null) {
+          prev.cpuCores = (prev.cpuCores ?? 0) + entry.cpuCores;
+        }
+      }
+    }
+
+    const entries: Array<SakubanThreadRunTelemetry> = [];
+    for (const threadId of uniqueThreadIds) {
+      const shell = yield* threads.getThreadShell(threadId).pipe(
+        Effect.mapError(
+          (cause) =>
+            new SakubanOperationError({
+              message: `Failed to load thread ${threadId}.`,
+              code: "thread_lookup_failed",
+              cause,
+            }),
+        ),
+      );
+      if (shell === null || shell.projectId !== input.projectId) {
+        continue;
+      }
+
+      const records = yield* threads
+        .getThreadRecords(threadId, ["runs", "attempts", "providerTurns", "messages"], {
+          latestRunLimit: 1,
+        })
+        .pipe(
+          Effect.mapError(
+            (cause) =>
+              new SakubanOperationError({
+                message: `Failed to load telemetry records for thread ${threadId}.`,
+                code: "thread_lookup_failed",
+                cause,
+              }),
+          ),
+        );
+
+      const latestRun = records.runs.at(-1) ?? null;
+      const attemptIds = new Set(
+        records.attempts
+          .filter((attempt) => latestRun !== null && attempt.runId === latestRun.id)
+          .map((attempt) => attempt.id),
+      );
+      const runTurns = records.providerTurns.filter(
+        (turn) => turn.runAttemptId !== null && attemptIds.has(turn.runAttemptId),
+      );
+
+      let sawUsable = false;
+      let sawPartial = false;
+      let sawUnavailable = false;
+      let inputTokensSum = 0;
+      let outputTokensSum = 0;
+      let cachedInputTokensSum = 0;
+      let sawCached = false;
+      let reasoningTokensSum = 0;
+      let sawReasoning = false;
+
+      for (const turn of runTurns) {
+        const usage = turn.turnTokenUsage;
+        if (usage === undefined) continue;
+        if (usage.usageStatus === "unavailable") {
+          sawUnavailable = true;
+          continue;
+        }
+        const hasCounts = usage.inputTokens !== undefined || usage.outputTokens !== undefined;
+        if (!hasCounts) {
+          sawUnavailable = true;
+          continue;
+        }
+        sawUsable = true;
+        if (usage.usageStatus === "partial") {
+          sawPartial = true;
+        }
+        inputTokensSum += usage.inputTokens ?? 0;
+        outputTokensSum += usage.outputTokens ?? 0;
+        if (usage.cachedInputTokens !== undefined) {
+          cachedInputTokensSum += usage.cachedInputTokens;
+          sawCached = true;
+        }
+        if (usage.reasoningTokens !== undefined) {
+          reasoningTokensSum += usage.reasoningTokens;
+          sawReasoning = true;
+        }
+      }
+
+      const usageStatus: SakubanThreadRunTelemetry["usageStatus"] = sawUsable
+        ? sawPartial || sawUnavailable
+          ? "partial"
+          : "complete"
+        : sawUnavailable
+          ? "unavailable"
+          : null;
+
+      let latestAssistantPreview: string | null = null;
+      for (let i = records.messages.length - 1; i >= 0; i -= 1) {
+        const message = records.messages[i];
+        if (message?.role !== "assistant") continue;
+        const normalized = message.text.replace(/\s+/g, " ").trim();
+        if (!normalized) continue;
+        latestAssistantPreview =
+          normalized.length > 400 ? `${normalized.slice(0, 399)}…` : normalized;
+        break;
+      }
+
+      const startedAtDate = latestRun?.startedAt ?? shell.latestRunStartedAt ?? null;
+      const completedAtDate = latestRun?.completedAt ?? shell.latestRunCompletedAt ?? null;
+      const resource = usageByThreadId.get(threadId) ?? null;
+
+      entries.push({
+        threadId,
+        runId: latestRun?.id ?? null,
+        startedAt: startedAtDate === null ? null : DateTime.formatIso(startedAtDate),
+        completedAt: completedAtDate === null ? null : DateTime.formatIso(completedAtDate),
+        usageStatus,
+        inputTokens: sawUsable ? inputTokensSum : null,
+        outputTokens: sawUsable ? outputTokensSum : null,
+        cachedInputTokens: sawUsable && sawCached ? cachedInputTokensSum : null,
+        reasoningTokens: sawUsable && sawReasoning ? reasoningTokensSum : null,
+        cpuCores: resource?.cpuCores ?? null,
+        memoryBytes: resource === null ? null : Math.max(0, Math.round(resource.memoryBytes)),
+        latestAssistantPreview,
+      });
+    }
+
+    return { entries };
   });
 
   const getSectionHistory: SakubanService["Service"]["getSectionHistory"] = Effect.fn(
@@ -1020,6 +1176,7 @@ const make = Effect.gen(function* () {
     compileContext,
     prepareLaunch,
     getThreadProposals,
+    getThreadTelemetry,
     getSectionHistory,
     checkpoint,
   });
