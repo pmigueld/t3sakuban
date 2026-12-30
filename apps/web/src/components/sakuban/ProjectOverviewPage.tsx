@@ -446,7 +446,6 @@ export function ProjectOverviewPage() {
                 onOpenBoard={handleOpenBoard}
                 onOpenThread={handleOpenThread}
                 onOpenCompare={handleOpenCompare}
-                onNewThread={handleCreateNewThread}
               />
             </div>
           ) : null

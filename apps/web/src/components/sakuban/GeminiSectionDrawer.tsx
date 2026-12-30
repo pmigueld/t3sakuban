@@ -402,56 +402,34 @@ export function GeminiSectionDrawer({
   return (
     <aside
       className={`flex h-full shrink-0 flex-col border-l border-border bg-background ${
-        isDocked ? "w-[28rem]" : "w-96"
+        isDocked ? "w-104" : "w-96"
       }`}
     >
-      <div className="flex flex-col gap-2 border-b border-border px-4 py-3">
-        <div className="flex items-start justify-between gap-2">
-          <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-            <h2 className="truncate text-sm font-semibold text-foreground">{section.title}</h2>
-            <span dir="ltr" className="truncate font-mono text-2xs text-muted-foreground">
-              {section.ref}
-            </span>
-          </div>
-          <Button size="icon-xs" variant="ghost" onClick={onClose} aria-label={gt`Close inspector`}>
-            <XIcon />
-          </Button>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-1">
-          {SECTION_STATUSES.map((status) => (
-            <Button
-              key={status}
-              size="micro"
-              variant={section.status === status ? "default" : "outline"}
-              onClick={() => void onChangeStatus(section.ref, status)}
-            >
-              <StatusLabel status={status} />
-            </Button>
-          ))}
-          {section.status !== null ? (
-            <Button
-              size="micro"
-              variant="ghost"
-              onClick={() => void onChangeStatus(section.ref, null)}
-            >
-              <T>Clear</T>
-            </Button>
-          ) : null}
-        </div>
-      </div>
-
       {isDocked ? (
         <div className="flex min-h-0 flex-1 flex-col">
           <div className="flex items-center justify-between gap-2 border-b border-border/80 bg-muted/20 px-3 py-2">
-            <Button size="xs" variant="ghost" onClick={onCloseDockedThread}>
-              <ArrowLeftIcon />
-              <T>Back to section</T>
-            </Button>
-            <Button size="xs" variant="outline" onClick={() => onOpenFullThread(dockedThreadId)}>
-              <T>Open full chat</T>
-              <ArrowUpRightIcon />
-            </Button>
+            <div className="flex min-w-0 flex-1 items-center gap-1.5">
+              <Button size="xs" variant="ghost" onClick={onCloseDockedThread}>
+                <ArrowLeftIcon />
+                <T>Section</T>
+              </Button>
+              <span aria-hidden="true" className="h-3.5 w-px shrink-0 bg-border" />
+              <span className="truncate text-xs font-medium text-foreground">{section.title}</span>
+            </div>
+            <div className="flex shrink-0 items-center gap-1">
+              <Button size="xs" variant="outline" onClick={() => onOpenFullThread(dockedThreadId)}>
+                <T>Full chat</T>
+                <ArrowUpRightIcon />
+              </Button>
+              <Button
+                size="icon-xs"
+                variant="ghost"
+                onClick={onClose}
+                aria-label={gt`Close inspector`}
+              >
+                <XIcon />
+              </Button>
+            </div>
           </div>
 
           {dockedDrifted ? (
@@ -482,6 +460,46 @@ export function GeminiSectionDrawer({
         </div>
       ) : (
         <>
+          <div className="flex flex-col gap-2 border-b border-border px-4 py-3">
+            <div className="flex items-start justify-between gap-2">
+              <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+                <h2 className="truncate text-sm font-semibold text-foreground">{section.title}</h2>
+                <span dir="ltr" className="truncate font-mono text-2xs text-muted-foreground">
+                  {section.ref}
+                </span>
+              </div>
+              <Button
+                size="icon-xs"
+                variant="ghost"
+                onClick={onClose}
+                aria-label={gt`Close inspector`}
+              >
+                <XIcon />
+              </Button>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-1">
+              {SECTION_STATUSES.map((status) => (
+                <Button
+                  key={status}
+                  size="micro"
+                  variant={section.status === status ? "default" : "outline"}
+                  onClick={() => void onChangeStatus(section.ref, status)}
+                >
+                  <StatusLabel status={status} />
+                </Button>
+              ))}
+              {section.status !== null ? (
+                <Button
+                  size="micro"
+                  variant="ghost"
+                  onClick={() => void onChangeStatus(section.ref, null)}
+                >
+                  <T>Clear</T>
+                </Button>
+              ) : null}
+            </div>
+          </div>
           <div
             role="tablist"
             className="grid grid-cols-4 border-b border-border bg-muted/20 px-2 pt-1.5"

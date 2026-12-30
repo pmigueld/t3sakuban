@@ -297,11 +297,11 @@ export function SakubanColumnsCanvas({
         </div>
       ) : null}
 
-      <div className="flex min-h-0 flex-1 items-start gap-4 overflow-x-auto overflow-y-hidden px-16 py-6">
+      <div className="flex min-h-0 flex-1 items-start gap-4 overflow-x-auto overflow-y-hidden px-6 py-6">
         {columns.map((column) => (
           <div
             key={column.depth}
-            className="flex h-full w-80 flex-none flex-col gap-4 overflow-y-auto scrollbar-gutter-both pr-1 pb-24"
+            className="flex h-full w-72 flex-none flex-col gap-4 overflow-y-auto scrollbar-gutter-both pr-1 pb-24"
           >
             {column.groups.map((group) => (
               <div key={group.key} className="flex flex-col gap-2">

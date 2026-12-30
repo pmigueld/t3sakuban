@@ -13,8 +13,8 @@ import {
   type Section,
   type SpecWorkspace,
 } from "@t3tools/shared/sakuban";
-import { T, Var } from "gt-react";
-import { PlayIcon, SquarePenIcon } from "lucide-react";
+import { T, Var, useGT } from "gt-react";
+import { PlayIcon, SquarePenIcon, XIcon } from "lucide-react";
 import { useState } from "react";
 
 import { Button } from "~/components/ui/button";
@@ -94,6 +94,7 @@ export function SakubanLaunchPopover({
   onClose,
   onOpenComposer,
 }: SakubanLaunchPopoverProps) {
+  const gt = useGT();
   const serverConfig = useAtomValue(serverEnvironment.configValueAtom(environmentId));
   const providers = serverConfig?.providers ?? [];
   const modelOptions = collectAvailableModels(providers);
@@ -163,14 +164,26 @@ export function SakubanLaunchPopover({
             <T>Chain</T>
           </button>
         </div>
-        {compiled ? (
-          <span className="font-mono text-2xs text-muted-foreground">
-            <T>
-              <Var>{compiled.includedRefs.length}</Var> sec ·{" "}
-              <Var>{formatTokens(compiled.tokensEstimate)}</Var>
-            </T>
-          </span>
-        ) : null}
+        <div className="flex items-center gap-1.5">
+          {compiled ? (
+            <span className="font-mono text-2xs text-muted-foreground">
+              <T>
+                <Var>{compiled.includedRefs.length}</Var> sec ·{" "}
+                <Var>{formatTokens(compiled.tokensEstimate)}</Var>
+              </T>
+            </span>
+          ) : null}
+          {onClose ? (
+            <Button
+              size="icon-xs"
+              variant="ghost"
+              aria-label={gt`Close launch popover`}
+              onClick={onClose}
+            >
+              <XIcon />
+            </Button>
+          ) : null}
+        </div>
       </div>
 
       <div className="flex flex-wrap gap-1.5">
@@ -199,39 +212,28 @@ export function SakubanLaunchPopover({
         )}
       </div>
 
-      <div className="flex items-center justify-between gap-2 pt-1">
-        <div className="flex items-center gap-1.5">
-          <Button
-            size="xs"
-            variant="default"
-            disabled={launching || activeKeys.length === 0}
-            onClick={() => void handleStart()}
-          >
-            <PlayIcon />
-            {launching ? (
-              <T>Starting…</T>
-            ) : activeKeys.length === 1 ? (
-              <T>Start 1 worktree</T>
-            ) : (
-              <T>
-                Start <Var>{activeKeys.length}</Var> worktrees
-              </T>
-            )}
-          </Button>
-          {onOpenComposer && compiled ? (
-            <Button
-              size="xs"
-              variant="ghost"
-              onClick={() => onOpenComposer(compiled.text, section)}
-            >
-              <SquarePenIcon />
-              <T>Open in composer</T>
-            </Button>
-          ) : null}
-        </div>
-        {onClose ? (
-          <Button size="xs" variant="ghost-muted" onClick={onClose}>
-            <T>Close</T>
+      <div className="flex flex-wrap items-center gap-1.5 pt-1">
+        <Button
+          size="xs"
+          variant="default"
+          disabled={launching || activeKeys.length === 0}
+          onClick={() => void handleStart()}
+        >
+          <PlayIcon />
+          {launching ? (
+            <T>Starting…</T>
+          ) : activeKeys.length === 1 ? (
+            <T>Start 1 run</T>
+          ) : (
+            <T>
+              Start <Var>{activeKeys.length}</Var> runs
+            </T>
+          )}
+        </Button>
+        {onOpenComposer && compiled ? (
+          <Button size="xs" variant="ghost" onClick={() => onOpenComposer(compiled.text, section)}>
+            <SquarePenIcon />
+            <T>Composer</T>
           </Button>
         ) : null}
       </div>

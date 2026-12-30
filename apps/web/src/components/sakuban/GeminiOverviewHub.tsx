@@ -32,7 +32,6 @@ export interface GeminiOverviewHubProps {
   readonly onOpenBoard: (sectionRef?: string) => void;
   readonly onOpenThread: (threadId: ThreadId) => void;
   readonly onOpenCompare: (sectionRef: string, threadIds: ReadonlyArray<ThreadId>) => void;
-  readonly onNewThread: () => void;
 }
 
 function formatModelLabel(thread: EnvironmentThreadShell): string | null {
@@ -154,37 +153,22 @@ export function GeminiOverviewHub({
   onOpenBoard,
   onOpenThread,
   onOpenCompare,
-  onNewThread,
 }: GeminiOverviewHubProps) {
   const hasSpec = overview.specChapters.length > 0;
 
   return (
     <div className="flex min-h-0 flex-1 overflow-y-auto scrollbar-gutter-both">
       <div className="mx-auto flex w-full max-w-5xl flex-col gap-6 px-6 py-6">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex min-w-0 flex-col gap-0.5">
-            <h1 className="truncate text-lg font-semibold tracking-tight text-foreground">
-              {projectTitle}
-            </h1>
-            <p className="text-xs text-muted-foreground">
-              <T>
-                <Var>{overview.totalActiveThreads}</Var> active threads ·{" "}
-                <Var>{overview.totalLinkedThreads}</Var> linked to spec
-              </T>
-            </p>
-          </div>
-          <div className="flex shrink-0 items-center gap-2">
-            <Button size="sm" variant="outline" onClick={onNewThread}>
-              <PlusIcon />
-              <T>New thread</T>
-            </Button>
-            {hasSpec ? (
-              <Button size="sm" variant="default" onClick={() => onOpenBoard()}>
-                <LayoutGridIcon />
-                <T>Open Board</T>
-              </Button>
-            ) : null}
-          </div>
+        <div className="flex flex-col gap-0.5">
+          <h1 className="truncate text-lg font-semibold tracking-tight text-foreground">
+            {projectTitle}
+          </h1>
+          <p className="text-xs text-muted-foreground">
+            <T>
+              <Var>{overview.totalActiveThreads}</Var> active threads ·{" "}
+              <Var>{overview.totalLinkedThreads}</Var> linked to spec
+            </T>
+          </p>
         </div>
 
         <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
