@@ -2,7 +2,6 @@ import {
   cardLights,
   compileContext,
   getSection,
-  resolveStoredRef,
   type RunScope,
   type Section,
   type SpecWorkspace,
@@ -10,6 +9,7 @@ import {
 import { T } from "gt-react";
 import type { ReactNode } from "react";
 
+import { SakubanInlineMarkdown, SakubanMarkdown } from "./SakubanMarkdown";
 import { SakubanSectionEditor } from "./SakubanSectionEditor";
 
 export interface SakubanDocumentViewProps {
@@ -24,141 +24,6 @@ export interface SakubanDocumentViewProps {
   readonly onCancelEdit: () => void;
   readonly onSaveSection: (ref: string, title: string, body: string) => void | Promise<unknown>;
   readonly renderSectionMeta?: (section: Section, isSelected: boolean) => ReactNode;
-}
-
-function renderInlineTokens(
-  text: string,
-  workspace: SpecWorkspace,
-  onSelectSection: (ref: string) => void,
-): ReactNode[] {
-  const nodes: ReactNode[] = [];
-  const pattern = /\[\[([^\]]+)\]\]|`([^`]+)`/g;
-  let lastIndex = 0;
-  let match: RegExpExecArray | null = pattern.exec(text);
-
-  while (match !== null) {
-    if (match.index > lastIndex) {
-      nodes.push(text.slice(lastIndex, match.index));
-    }
-    if (match[1] !== undefined) {
-      const raw = match[1];
-      const pipe = raw.indexOf("|");
-      const targetStr = (pipe === -1 ? raw : raw.slice(0, pipe)).trim();
-      const label = (pipe === -1 ? raw : raw.slice(pipe + 1)).trim() || targetStr;
-      const resolved = resolveStoredRef(workspace, targetStr);
-      if (resolved) {
-        nodes.push(
-          <button
-            key={`${match.index}:${resolved.ref}`}
-            type="button"
-            onClick={(event) => {
-              event.stopPropagation();
-              onSelectSection(resolved.ref);
-            }}
-            className="rounded bg-primary/10 px-1 py-0.5 font-medium text-primary underline-offset-2 hover:underline"
-          >
-            {label}
-          </button>,
-        );
-      } else {
-        nodes.push(
-          <span
-            key={`${match.index}:broken`}
-            className="rounded bg-muted px-1 py-0.5 text-muted-foreground"
-          >
-            {label}
-          </span>,
-        );
-      }
-    } else if (match[2] !== undefined) {
-      nodes.push(
-        <code
-          key={`${match.index}:code`}
-          className="rounded bg-muted px-1 py-0.5 font-mono text-xs"
-        >
-          {match[2]}
-        </code>,
-      );
-    }
-    lastIndex = match.index + match[0].length;
-    match = pattern.exec(text);
-  }
-
-  if (lastIndex < text.length) {
-    nodes.push(text.slice(lastIndex));
-  }
-  return nodes;
-}
-
-function renderSafeMarkdownBlocks(
-  body: string,
-  workspace: SpecWorkspace,
-  onSelectSection: (ref: string) => void,
-): ReactNode {
-  const lines = body.split("\n");
-  const blocks: ReactNode[] = [];
-  let i = 0;
-
-  while (i < lines.length) {
-    const line = lines[i] ?? "";
-    if (line.trim().startsWith("```")) {
-      const codeLines: string[] = [];
-      i += 1;
-      while (i < lines.length && !(lines[i] ?? "").trim().startsWith("```")) {
-        codeLines.push(lines[i] ?? "");
-        i += 1;
-      }
-      i += 1;
-      blocks.push(
-        <pre
-          key={`code-${i}`}
-          className="overflow-x-auto rounded-md border border-border/60 bg-muted/40 p-3 font-mono text-xs leading-relaxed"
-        >
-          <code>{codeLines.join("\n")}</code>
-        </pre>,
-      );
-      continue;
-    }
-
-    if (/^\s*[-*+]\s+/.test(line)) {
-      const items: Array<{ readonly line: number; readonly text: string }> = [];
-      while (i < lines.length && /^\s*[-*+]\s+/.test(lines[i] ?? "")) {
-        items.push({ line: i, text: (lines[i] ?? "").replace(/^\s*[-*+]\s+/, "") });
-        i += 1;
-      }
-      blocks.push(
-        <ul key={`ul-${i}`} className="list-disc space-y-1 pl-5 text-sm leading-relaxed">
-          {items.map((item) => (
-            <li key={item.line}>{renderInlineTokens(item.text, workspace, onSelectSection)}</li>
-          ))}
-        </ul>,
-      );
-      continue;
-    }
-
-    if (line.trim().length === 0) {
-      i += 1;
-      continue;
-    }
-
-    const paragraph: string[] = [];
-    while (
-      i < lines.length &&
-      (lines[i] ?? "").trim().length > 0 &&
-      !(lines[i] ?? "").trim().startsWith("```") &&
-      !/^\s*[-*+]\s+/.test(lines[i] ?? "")
-    ) {
-      paragraph.push(lines[i] ?? "");
-      i += 1;
-    }
-    blocks.push(
-      <p key={`p-${i}`} className="text-sm leading-relaxed text-foreground/90">
-        {renderInlineTokens(paragraph.join(" "), workspace, onSelectSection)}
-      </p>,
-    );
-  }
-
-  return <div className="space-y-2.5">{blocks}</div>;
 }
 
 function headingClass(level: number): string {
@@ -206,8 +71,13 @@ export function SakubanDocumentView({
             </div>
 
             {chapter.preamble.trim().length > 0 ? (
-              <div className="pl-4 text-sm text-muted-foreground">
-                {renderSafeMarkdownBlocks(chapter.preamble, workspace, onSelectSection)}
+              <div className="pl-4 italic text-muted-foreground">
+                <SakubanMarkdown
+                  text={chapter.preamble}
+                  workspace={workspace}
+                  chapterKey={chapter.key}
+                  onSelectSection={onSelectSection}
+                />
               </div>
             ) : null}
 
@@ -254,13 +124,25 @@ export function SakubanDocumentView({
                     }`}
                   >
                     <div className="mb-1.5 flex items-center justify-between gap-3">
-                      <h2 className={headingClass(section.level)}>{section.title}</h2>
+                      <h2 className={headingClass(section.level)}>
+                        <SakubanInlineMarkdown
+                          text={section.title}
+                          workspace={workspace}
+                          chapterKey={section.chapterKey}
+                          onSelectSection={onSelectSection}
+                        />
+                      </h2>
                       {renderSectionMeta ? (
                         <div className="shrink-0">{renderSectionMeta(section, isSelected)}</div>
                       ) : null}
                     </div>
                     {section.body.trim().length > 0 ? (
-                      renderSafeMarkdownBlocks(section.body, workspace, onSelectSection)
+                      <SakubanMarkdown
+                        text={section.body}
+                        workspace={workspace}
+                        chapterKey={section.chapterKey}
+                        onSelectSection={onSelectSection}
+                      />
                     ) : (
                       <p className="text-xs italic text-muted-foreground/70">
                         <T>Double-click or press Enter to write prose…</T>

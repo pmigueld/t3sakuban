@@ -158,7 +158,7 @@ function extractLinks(text: string): LinkTarget[] {
   return links;
 }
 
-function toLinkTarget(
+export function toLinkTarget(
   chapter: string | undefined,
   sectionId: string | undefined,
   label: string | undefined,
