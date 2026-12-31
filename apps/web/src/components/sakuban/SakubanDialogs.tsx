@@ -2,10 +2,10 @@ import { useAtomValue } from "@effect/atom-react";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
 import { revisionedQuery } from "@t3tools/client-runtime/state/revisionedQuery";
 import type { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
-import type { Section, SpecFileData } from "@t3tools/shared/sakuban";
+import type { RunScope, Section, SpecFileData } from "@t3tools/shared/sakuban";
 import { msg, T, useGT, useMessages, Var } from "gt-react";
 import { GitCommitHorizontalIcon } from "lucide-react";
-import { useState } from "react";
+import { useRef, useState } from "react";
 
 import { Badge } from "~/components/ui/badge";
 import { Button } from "~/components/ui/button";
@@ -339,7 +339,7 @@ function SpecChangeSheetContent({
   readonly canLaunch: boolean;
   readonly onOpenThread: (threadId: ThreadId) => void;
   readonly onSelectSection: (sectionRef: string) => void;
-  readonly onRerunSection: (sectionRef: string) => void;
+  readonly onRerunSection: (sectionRef: string, scope: RunScope) => void;
 }) {
   const m = useMessages();
   const model = useThreadModelLabel(thread);
@@ -477,12 +477,16 @@ function SpecChangeSheetContent({
         >
           <T>Open thread</T>
         </Button>
-        {canLaunch && !data?.targetMissing && originSectionRef ? (
+        {canLaunch &&
+        data !== null &&
+        data !== undefined &&
+        !data.targetMissing &&
+        originSectionRef !== null ? (
           <Button
             size="sm"
             onClick={() => {
               onOpenChange(false);
-              onRerunSection(originSectionRef);
+              onRerunSection(originSectionRef, scope ?? "slice");
             }}
           >
             <T>Run updated section</T>
@@ -514,11 +518,21 @@ export function SakubanSpecChangeSheet({
   readonly canLaunch: boolean;
   readonly onOpenThread: (threadId: ThreadId) => void;
   readonly onSelectSection: (sectionRef: string) => void;
-  readonly onRerunSection: (sectionRef: string) => void;
+  readonly onRerunSection: (sectionRef: string, scope: RunScope) => void;
 }) {
+  const suppressFinalFocusRef = useRef(false);
   return (
     <Sheet open={open} onOpenChange={onOpenChange}>
-      <SheetPopup side="right">
+      <SheetPopup
+        side="right"
+        finalFocus={() => {
+          if (suppressFinalFocusRef.current) {
+            suppressFinalFocusRef.current = false;
+            return false;
+          }
+          return true;
+        }}
+      >
         {thread !== null ? (
           <SpecChangeSheetContent
             open={open}
@@ -530,7 +544,10 @@ export function SakubanSpecChangeSheet({
             canLaunch={canLaunch}
             onOpenThread={onOpenThread}
             onSelectSection={onSelectSection}
-            onRerunSection={onRerunSection}
+            onRerunSection={(sectionRef, scope) => {
+              suppressFinalFocusRef.current = true;
+              onRerunSection(sectionRef, scope);
+            }}
           />
         ) : null}
       </SheetPopup>

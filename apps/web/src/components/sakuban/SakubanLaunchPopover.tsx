@@ -239,6 +239,7 @@ export function SakubanLaunchPopover({
             model={activeModel}
             selectedModels={selected.map((item) => item.selection)}
             onToggleModel={toggleModel}
+            onInspectModel={(instanceId, model) => setInspectedKey(`${instanceId}:${model}`)}
             onInstanceModelChange={toggleModel}
             multiSelect
             open={pickerOpen}
@@ -270,6 +271,9 @@ export function SakubanLaunchPopover({
                 const accessibleModelName = showBadge
                   ? `${item.label} (${item.entry.displayName})`
                   : item.label;
+                const configureModelName = item.effortLabel
+                  ? `${accessibleModelName}, ${item.effortLabel}`
+                  : accessibleModelName;
                 return (
                   <span
                     key={item.key}
@@ -282,7 +286,7 @@ export function SakubanLaunchPopover({
                         setInspectedKey(item.key);
                         setPickerOpen(true);
                       }}
-                      aria-label={gt`Configure ${{ model: accessibleModelName }}`}
+                      aria-label={gt`Configure ${{ model: configureModelName }}`}
                       className="inline-flex min-w-0 items-center gap-1 rounded-sm text-left transition-colors hover:text-foreground/80 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-40"
                     >
                       <ProviderInstanceIcon

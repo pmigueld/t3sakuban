@@ -190,6 +190,7 @@ export function ProjectOverviewPage() {
   const [historyOpen, setHistoryOpen] = useState(false);
   const [proposalsThreadId, setProposalsThreadId] = useState<ThreadId | null>(null);
   const [specDiffThreadId, setSpecDiffThreadId] = useState<ThreadId | null>(null);
+  const [specDiffOpen, setSpecDiffOpen] = useState(false);
   const [compareThreadIds, setCompareThreadIds] = useState<ReadonlyArray<ThreadId> | null>(null);
   const [pendingDiscardAction, setPendingDiscardAction] = useState<(() => void) | null>(null);
   const [isEditorDirty, setIsEditorDirty] = useState(false);
@@ -476,11 +477,19 @@ export function ProjectOverviewPage() {
     selectChapter();
   };
 
-  const handleRerunFromSpecDiff = (sectionRef: string) => {
+  const handleOpenSpecChanges = (threadId: ThreadId) => {
+    setSpecDiffThreadId(threadId);
+    setSpecDiffOpen(true);
+  };
+
+  const handleRerunFromSpecDiff = (sectionRef: string, runScope: RunScope) => {
+    const resolved = workspace ? resolveStoredRef(workspace, sectionRef) : null;
+    if (!resolved) return;
     guardDirty(() => {
       setCompareThreadIds(null);
-      updateSearch({ view: "board", mode: "columns", section: sectionRef });
-      applySelectSection(sectionRef);
+      setScope(runScope);
+      updateSearch({ view: "board", mode: "columns", section: resolved.ref });
+      applySelectSection(resolved.ref);
       setRunOpen(true);
     });
   };
@@ -772,7 +781,7 @@ export function ProjectOverviewPage() {
                 onOpenBoard={handleOpenBoard}
                 onOpenThread={handleOpenThread}
                 onOpenCompare={handleOpenCompare}
-                onOpenSpecChanges={(threadId) => setSpecDiffThreadId(threadId)}
+                onOpenSpecChanges={handleOpenSpecChanges}
               />
             </div>
           ) : null
@@ -934,7 +943,7 @@ export function ProjectOverviewPage() {
                   onOpenThread={handleOpenThread}
                   onSelectSection={handleSelectSection}
                   onProposalApplied={controller.refresh}
-                  onOpenSpecChanges={(threadId) => setSpecDiffThreadId(threadId)}
+                  onOpenSpecChanges={handleOpenSpecChanges}
                 />
               </div>
             ) : (
@@ -1055,7 +1064,7 @@ export function ProjectOverviewPage() {
                             onCompare={() => handleOpenCompare(section.ref)}
                             onOpenThread={handleOpenThread}
                             onOpenProposals={(threadId) => setProposalsThreadId(threadId)}
-                            onOpenSpecChanges={(threadId) => setSpecDiffThreadId(threadId)}
+                            onOpenSpecChanges={handleOpenSpecChanges}
                           />
                         ) : null
                       }
@@ -1159,10 +1168,8 @@ export function ProjectOverviewPage() {
             onApplied={controller.refresh}
           />
           <SakubanSpecChangeSheet
-            open={specDiffThread !== null}
-            onOpenChange={(nextOpen) => {
-              if (!nextOpen) setSpecDiffThreadId(null);
-            }}
+            open={specDiffOpen && specDiffThread !== null}
+            onOpenChange={(nextOpen) => setSpecDiffOpen(nextOpen)}
             environmentId={environmentId}
             projectId={projectId}
             thread={specDiffThread}

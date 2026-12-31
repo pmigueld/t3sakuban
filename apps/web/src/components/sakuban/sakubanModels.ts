@@ -14,6 +14,7 @@ import {
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
+import { useGT } from "gt-react";
 import { useState } from "react";
 
 import { resolveModelPickerSelectedModel } from "~/components/chat/ModelPickerContent";
@@ -36,6 +37,14 @@ const LastModelsSchema = Schema.NullOr(Schema.Array(Schema.String));
 const LAST_MODEL_OPTIONS_STORAGE_KEY = "t3code:sakuban:last-model-options";
 const LastModelOptionsSchema = Schema.Record(Schema.String, Schema.Array(ProviderOptionSelection));
 const decodeProviderInstanceId = Schema.decodeUnknownOption(ProviderInstanceId);
+const HIDDEN_COMPOSER_FOOTER_OPTION_IDS = new Set(["serviceTier", "fastMode", "ultracode"]);
+
+function filterColumnOptions(
+  options: ReadonlyArray<ProviderOptionSelection> | undefined,
+): ReadonlyArray<ProviderOptionSelection> | undefined {
+  if (options === undefined) return undefined;
+  return options.filter((opt) => !HIDDEN_COMPOSER_FOOTER_OPTION_IDS.has(opt.id));
+}
 
 interface SakubanSelectedModel {
   readonly key: string;
@@ -66,6 +75,8 @@ function resolveSelectedModel(
   entryById: ReadonlyMap<ProviderInstanceId, ProviderInstanceEntry>,
   optionsByInstance: ReadonlyMap<ProviderInstanceId, ReadonlyArray<ModelEsque>>,
   savedOptionsByKey: Readonly<Record<string, ReadonlyArray<ProviderOptionSelection>>>,
+  onLabel: string,
+  offLabel: string,
   explicitOptions?: ModelSelection["options"],
 ): SakubanSelectedModel | null {
   const entry = entryById.get(instanceId);
@@ -79,8 +90,9 @@ function resolveSelectedModel(
   if (!option || option.isUnavailable) return null;
   const key = toModelKey(instanceId, option.slug);
   const modelCapabilities = entry.models.find((c) => c.slug === option.slug)?.capabilities;
-  const rawOptions =
-    savedOptionsByKey[key] ?? explicitOptions ?? rememberedModelOptions(instanceId, option.slug);
+  const rawOptions = filterColumnOptions(
+    savedOptionsByKey[key] ?? explicitOptions ?? rememberedModelOptions(instanceId, option.slug),
+  );
   const selection = normalizeSelectionOptions(
     createModelSelection(instanceId, option.slug, rawOptions),
     entry.driverKind,
@@ -97,8 +109,8 @@ function resolveSelectedModel(
   const reasoningSelect = visibility.selectDescriptors.find(isReasoningControl) ?? null;
   const effortLabel = reasoningSelect
     ? (getProviderOptionCurrentLabel(reasoningSelect) ?? null)
-    : visibility.thinkingDescriptor && visibility.thinkingEnabled === true
-      ? visibility.thinkingDescriptor.label
+    : visibility.thinkingDescriptor
+      ? `${visibility.thinkingDescriptor.label} ${visibility.thinkingEnabled === true ? onLabel : offLabel}`
       : null;
   return {
     key,
@@ -129,6 +141,9 @@ export function useSakubanModels(
   readonly removeModel: (key: string) => void;
   readonly clearModels: () => void;
 } {
+  const gt = useGT();
+  const onLabel = gt({ context: "option state" })`On`;
+  const offLabel = gt({ context: "option state" })`Off`;
   const rawProviders = useAtomValue(providersIgnoringCheckedAtAtom(environmentId));
   const providers = resolveProvidersForCwd(rawProviders, project.workspaceRoot);
   const settings = useEnvironmentSettings(environmentId);
@@ -158,6 +173,8 @@ export function useSakubanModels(
         entryById,
         baseOptionsByInstance,
         savedOptionsByKey,
+        onLabel,
+        offLabel,
         projectDefault.options,
       );
       if (resolved) return resolved;
@@ -172,6 +189,8 @@ export function useSakubanModels(
         entryById,
         baseOptionsByInstance,
         savedOptionsByKey,
+        onLabel,
+        offLabel,
         settings.defaultModelSelection.options,
       );
       if (resolved) return resolved;
@@ -189,6 +208,8 @@ export function useSakubanModels(
         entryById,
         baseOptionsByInstance,
         savedOptionsByKey,
+        onLabel,
+        offLabel,
         providerDefault.options,
       );
       if (resolved) return resolved;
@@ -208,6 +229,8 @@ export function useSakubanModels(
           entryById,
           baseOptionsByInstance,
           savedOptionsByKey,
+          onLabel,
+          offLabel,
         )
       : null;
   };
@@ -231,6 +254,8 @@ export function useSakubanModels(
         entryById,
         baseOptionsByInstance,
         savedOptionsByKey,
+        onLabel,
+        offLabel,
       );
       if (resolved && !seen.has(resolved.key)) {
         seen.add(resolved.key);
@@ -316,7 +341,7 @@ export function useSakubanModels(
       ...prev,
       // Keep an explicit empty array when the user chooses the model's built-in default so
       // it overrides any project/environment default or sticky composer option.
-      [key]: nextOptions ?? [],
+      [key]: filterColumnOptions(nextOptions) ?? [],
     }));
   };
 

@@ -47,7 +47,6 @@ function ThreadRow({
   readonly onOpen: () => void;
   readonly onInspectSpecChange: () => void;
 }) {
-  const gt = useGT();
   const model = useThreadModelLabel(thread);
 
   if (specChanged) {
@@ -79,7 +78,6 @@ function ThreadRow({
             <button
               type="button"
               onClick={onInspectSpecChange}
-              aria-label={gt`View spec changes since this run started`}
               className="ms-auto shrink-0 rounded px-1.5 py-0.5 font-medium text-warning-foreground outline-none transition-colors hover:bg-warning/15 hover:underline focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
             />
           }

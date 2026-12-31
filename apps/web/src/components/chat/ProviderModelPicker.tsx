@@ -102,6 +102,7 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
   model: string;
   selectedModels?: ReadonlyArray<{ instanceId: ProviderInstanceId; model: string }>;
   onToggleModel?: (instanceId: ProviderInstanceId, model: string) => void;
+  onInspectModel?: (instanceId: ProviderInstanceId, model: string) => void;
   multiSelect?: boolean;
   lockedProvider: ProviderDriverKind | null;
   lockedContinuationGroupKey?: string | null;
@@ -328,6 +329,7 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
             },
           }
         : {})}
+      {...(props.onInspectModel ? { onInspectModel: props.onInspectModel } : {})}
       {...(props.multiSelect ? { multiSelect: true } : {})}
       lockedProvider={props.lockedProvider}
       lockedContinuationGroupKey={props.lockedContinuationGroupKey ?? null}
@@ -513,7 +515,14 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
         touchBackdrop
       >
         {props.effortColumn ? (
-          <DockedPickerContext value={{ modelLabel: triggerTitle }}>
+          <DockedPickerContext
+            value={{
+              modelLabel:
+                props.selectedModels !== undefined && props.selectedModels.length === 0
+                  ? ""
+                  : triggerTitle,
+            }}
+          >
             <div className="flex max-h-(--available-height) max-w-(--available-width) flex-col">
               {/* One fixed height, so a model with more options never resizes the popup. Short
                   windows shrink it and keep the footer. */}

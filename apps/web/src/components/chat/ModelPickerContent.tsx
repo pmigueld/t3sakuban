@@ -357,6 +357,7 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
   model: string;
   selectedModels?: ReadonlyArray<{ instanceId: ProviderInstanceId; model: string }>;
   onToggleModel?: (instanceId: ProviderInstanceId, model: string) => void;
+  onInspectModel?: (instanceId: ProviderInstanceId, model: string) => void;
   multiSelect?: boolean;
   lockedProvider: ProviderDriverKind | null;
   lockedContinuationGroupKey?: string | null;
@@ -1137,6 +1138,19 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
                   e.preventDefault();
                   e.stopPropagation();
                   if (props.multiSelect) {
+                    const highlightedKey = highlightedModelKeyRef.current;
+                    if (
+                      highlightedKey &&
+                      selectedModelKeySet.has(highlightedKey) &&
+                      props.onInspectModel
+                    ) {
+                      const highlighted = parseModelPickerModelKey(highlightedKey);
+                      if (highlighted) {
+                        props.onInspectModel(highlighted.instanceId, highlighted.slug);
+                        view.requestAnimationFrame(() => props.onFocusEffort?.());
+                        return;
+                      }
+                    }
                     props.onFocusEffort();
                     return;
                   }

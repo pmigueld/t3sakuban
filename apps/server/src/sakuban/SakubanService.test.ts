@@ -538,4 +538,242 @@ describe("SakubanService", () => {
         expect(unavail.latestAssistantPreview).toBe("Done.");
       }).pipe(Effect.provide(BaseTestLayer)),
   );
+
+  it.effect("getThreadSpecDiff diffs target and parent changes against git baseline", () =>
+    Effect.gen(function* () {
+      const repo = yield* createTempGitRepo();
+      const projectId = ProjectId.make("proj-spec-diff-git");
+      const threadId = ThreadId.make("thread-spec-diff-git");
+
+      const launch = yield* Effect.gen(function* () {
+        const sakuban = yield* SakubanService.SakubanService;
+        const created = yield* sakuban.writeChapter({
+          projectId,
+          path: "01-core.md",
+          content: [
+            '# Core <!-- section:id="core" -->',
+            "Original parent.",
+            "",
+            '## Engine <!-- section:id="engine" -->',
+            "Original target.",
+          ].join("\n"),
+          baseHash: null,
+        });
+        if (created.status !== "ok") return yield* Effect.die("expected ok");
+        const prepared = yield* sakuban.prepareLaunch({
+          projectId,
+          sectionRef: "01-core#engine",
+          scope: "slice",
+        });
+        yield* sakuban.writeChapter({
+          projectId,
+          path: "01-core.md",
+          content: [
+            '# Core <!-- section:id="core" -->',
+            "Updated parent.",
+            "",
+            '## Engine <!-- section:id="engine" -->',
+            "Updated target.",
+          ].join("\n"),
+          baseHash: created.file.hash,
+        });
+        return prepared;
+      }).pipe(Effect.provide(makeSakubanLayer(projectId, repo)));
+
+      const thread: Partial<OrchestrationV2ThreadShell> = {
+        id: threadId,
+        projectId,
+        specOrigin: {
+          sectionRef: "01-core#engine",
+          scope: "slice",
+          revision: launch.revision,
+          baseCommit: launch.baseCommit ?? undefined,
+        },
+      };
+
+      const diff = yield* SakubanService.SakubanService.pipe(
+        Effect.flatMap((sakuban) => sakuban.getThreadSpecDiff({ projectId, threadId })),
+        Effect.provide(makeSakubanLayer(projectId, repo, thread)),
+      );
+
+      expect(diff.baselineAvailable).toBe(true);
+      expect(diff.targetMissing).toBe(false);
+      expect(diff.sectionRef).toBe("01-core#engine");
+      expect(diff.changes.map((c) => `${c.role}:${c.kind}`)).toEqual([
+        "target:modified",
+        "lineage:modified",
+      ]);
+    }).pipe(Effect.provide(BaseTestLayer)),
+  );
+
+  it.effect(
+    "getThreadSpecDiff falls back to stored launch prompt for parent-only edits and rejects mismatched revisions",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const dir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-sakuban-nogit-" });
+        const projectId = ProjectId.make("proj-spec-diff-fallback");
+        const threadMatch = ThreadId.make("thread-spec-diff-match");
+        const threadMismatch = ThreadId.make("thread-spec-diff-mismatch");
+
+        const launch = yield* Effect.gen(function* () {
+          const sakuban = yield* SakubanService.SakubanService;
+          const created = yield* sakuban.writeChapter({
+            projectId,
+            path: "01-core.md",
+            content: [
+              '# Core <!-- section:id="core" -->',
+              "Original parent.",
+              "",
+              '## Engine <!-- section:id="engine" -->',
+              "Unchanged target.",
+            ].join("\n"),
+            baseHash: null,
+          });
+          if (created.status !== "ok") return yield* Effect.die("expected ok");
+          const prepared = yield* sakuban.prepareLaunch({
+            projectId,
+            sectionRef: "01-core#engine",
+            scope: "slice",
+          });
+          yield* sakuban.writeChapter({
+            projectId,
+            path: "01-core.md",
+            content: [
+              '# Core <!-- section:id="core" -->',
+              "Edited parent only.",
+              "",
+              '## Engine <!-- section:id="engine" -->',
+              "Unchanged target.",
+            ].join("\n"),
+            baseHash: created.file.hash,
+          });
+          return prepared;
+        }).pipe(Effect.provide(makeSakubanLayer(projectId, dir)));
+
+        const createdAt = DateTime.makeUnsafe("2026-01-01T10:00:00.000Z");
+        const threadsById = new Map<ThreadId, Partial<OrchestrationV2ThreadShell>>([
+          [
+            threadMatch,
+            {
+              id: threadMatch,
+              projectId,
+              specOrigin: {
+                sectionRef: "01-core#engine",
+                scope: "slice",
+                revision: launch.revision,
+              },
+            },
+          ],
+          [
+            threadMismatch,
+            {
+              id: threadMismatch,
+              projectId,
+              specOrigin: {
+                sectionRef: "01-core#engine",
+                scope: "slice",
+                revision: "stale-revision-id",
+              },
+            },
+          ],
+        ]);
+        const recordsByThreadId = new Map<ThreadId, MockThreadRecords>([
+          [
+            threadMatch,
+            {
+              runs: [],
+              attempts: [],
+              providerTurns: [],
+              messages: [{ role: "user", text: launch.promptText, createdAt }],
+            },
+          ],
+          [
+            threadMismatch,
+            {
+              runs: [],
+              attempts: [],
+              providerTurns: [],
+              messages: [{ role: "user", text: launch.promptText, createdAt }],
+            },
+          ],
+        ]);
+
+        const layer = makeSakubanLayer(projectId, dir, null, recordsByThreadId, threadsById);
+        const [matched, mismatched] = yield* Effect.all([
+          SakubanService.SakubanService.pipe(
+            Effect.flatMap((s) => s.getThreadSpecDiff({ projectId, threadId: threadMatch })),
+          ),
+          SakubanService.SakubanService.pipe(
+            Effect.flatMap((s) => s.getThreadSpecDiff({ projectId, threadId: threadMismatch })),
+          ),
+        ]).pipe(Effect.provide(layer));
+
+        expect(matched.baselineAvailable).toBe(true);
+        expect(matched.targetMissing).toBe(false);
+        expect(matched.changes.map((c) => `${c.role}:${c.kind}`)).toEqual(["lineage:modified"]);
+
+        expect(mismatched.baselineAvailable).toBe(false);
+        expect(mismatched.targetMissing).toBe(false);
+        expect(mismatched.changes).toEqual([]);
+      }).pipe(Effect.provide(BaseTestLayer)),
+  );
+
+  it.effect(
+    "getThreadSpecDiff resolves a moved section with explicit marker ID without reporting removed",
+    () =>
+      Effect.gen(function* () {
+        const repo = yield* createTempGitRepo();
+        const projectId = ProjectId.make("proj-spec-diff-moved");
+        const threadId = ThreadId.make("thread-spec-diff-moved");
+
+        const launch = yield* Effect.gen(function* () {
+          const sakuban = yield* SakubanService.SakubanService;
+          yield* sakuban.writeChapter({
+            projectId,
+            path: "01-auth.md",
+            content: [
+              '# Auth <!-- section:id="auth" -->',
+              "Auth parent.",
+              "",
+              '## Login <!-- section:id="login-id" -->',
+              "Login body.",
+            ].join("\n"),
+            baseHash: null,
+          });
+          const prepared = yield* sakuban.prepareLaunch({
+            projectId,
+            sectionRef: "01-auth#login-id",
+            scope: "slice",
+          });
+          yield* sakuban.renameChapter({
+            projectId,
+            fromPath: "01-auth.md",
+            toPath: "01-identity.md",
+          });
+          return prepared;
+        }).pipe(Effect.provide(makeSakubanLayer(projectId, repo)));
+
+        const thread: Partial<OrchestrationV2ThreadShell> = {
+          id: threadId,
+          projectId,
+          specOrigin: {
+            sectionRef: "01-auth#login-id",
+            scope: "slice",
+            revision: launch.revision,
+            baseCommit: launch.baseCommit ?? undefined,
+          },
+        };
+
+        const diff = yield* SakubanService.SakubanService.pipe(
+          Effect.flatMap((sakuban) => sakuban.getThreadSpecDiff({ projectId, threadId })),
+          Effect.provide(makeSakubanLayer(projectId, repo, thread)),
+        );
+
+        expect(diff.baselineAvailable).toBe(true);
+        expect(diff.targetMissing).toBe(false);
+        expect(diff.sectionRef).toBe("01-identity#login-id");
+        expect(diff.changes).toEqual([]);
+      }).pipe(Effect.provide(BaseTestLayer)),
+  );
 });

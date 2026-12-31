@@ -59,6 +59,114 @@ function attr(value: string): string {
     .replace(/>/g, "&gt;");
 }
 
+function unescapeAttr(value: string): string {
+  return value
+    .replace(/&quot;/g, '"')
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&amp;/g, "&");
+}
+
+export interface ParsedCompiledContextBlock {
+  readonly role: ContextRole;
+  readonly ref: string;
+  readonly title: string;
+  readonly text: string;
+}
+
+export interface ParsedCompiledContextPrompt {
+  readonly targetRef: string;
+  readonly scope: RunScope;
+  readonly revision: string;
+  readonly blocks: ReadonlyArray<ParsedCompiledContextBlock>;
+}
+
+export function parseCompiledContextPrompt(promptText: string): ParsedCompiledContextPrompt | null {
+  const rootMatch =
+    /^<sakuban_run(-\d+)?\s+target="([^"]+)"\s+scope="(slice|chain)"\s+revision="([^"]+)">\n/.exec(
+      promptText,
+    );
+  if (!rootMatch) return null;
+
+  const suffix = rootMatch[1] ?? "";
+  const targetRef = unescapeAttr(rootMatch[2]!);
+  const scope = rootMatch[3] as RunScope;
+  const revision = unescapeAttr(rootMatch[4]!);
+  const blocks: ParsedCompiledContextBlock[] = [];
+
+  const pinnedMatch = new RegExp(`<pinned${suffix}>\\n([\\s\\S]*?)\\n<\\/pinned${suffix}>`).exec(
+    promptText,
+  );
+  if (pinnedMatch) {
+    const itemRe = new RegExp(
+      `<(section|chapter)${suffix} (?:ref|key)="([^"]+)" title="([^"]*)">\\n([\\s\\S]*?)\\n<\\/\\1${suffix}>`,
+      "g",
+    );
+    for (const m of pinnedMatch[1]!.matchAll(itemRe)) {
+      blocks.push({
+        role: "pinned",
+        ref: unescapeAttr(m[2]!),
+        title: unescapeAttr(m[3]!),
+        text: m[4]!,
+      });
+    }
+  }
+
+  const lineageMatch = new RegExp(`<lineage${suffix}>\\n([\\s\\S]*?)\\n<\\/lineage${suffix}>`).exec(
+    promptText,
+  );
+  if (lineageMatch) {
+    const itemRe = new RegExp(
+      `<(preamble|section)${suffix} (?:chapter|ref)="([^"]+)" title="([^"]*)">\\n([\\s\\S]*?)\\n<\\/\\1${suffix}>`,
+      "g",
+    );
+    for (const m of lineageMatch[1]!.matchAll(itemRe)) {
+      blocks.push({
+        role: m[1] === "preamble" ? "preamble" : "lineage",
+        ref: unescapeAttr(m[2]!),
+        title: unescapeAttr(m[3]!),
+        text: m[4]!,
+      });
+    }
+  }
+
+  const referencesMatch = new RegExp(
+    `<references${suffix}>\\n([\\s\\S]*?)\\n<\\/references${suffix}>`,
+  ).exec(promptText);
+  if (referencesMatch) {
+    const itemRe = new RegExp(
+      `<(section|chapter)${suffix} (?:ref|key)="([^"]+)" title="([^"]*)">\\n([\\s\\S]*?)\\n<\\/\\1${suffix}>`,
+      "g",
+    );
+    for (const m of referencesMatch[1]!.matchAll(itemRe)) {
+      blocks.push({
+        role: "reference",
+        ref: unescapeAttr(m[2]!),
+        title: unescapeAttr(m[3]!),
+        text: m[4]!,
+      });
+    }
+  }
+
+  const outlineClose = `</outline${suffix}>`;
+  const outlineEnd = promptText.indexOf(outlineClose);
+  const targetSearchRegion =
+    outlineEnd === -1 ? promptText : promptText.slice(outlineEnd + outlineClose.length);
+  const targetMatch = new RegExp(
+    `<target${suffix} ref="([^"]+)" title="([^"]*)"[^>]*>\\n([\\s\\S]*?)\\n<\\/target${suffix}>`,
+  ).exec(targetSearchRegion);
+  if (targetMatch) {
+    blocks.push({
+      role: "target",
+      ref: unescapeAttr(targetMatch[1]!),
+      title: unescapeAttr(targetMatch[2]!),
+      text: targetMatch[3]!,
+    });
+  }
+
+  return { targetRef, scope, revision, blocks };
+}
+
 function subtreeMarkdown(sections: Section[]): string {
   const lines: string[] = [];
   for (const section of sections) {
@@ -264,30 +372,72 @@ const CONTEXT_ROLE_SORT_ORDER: Record<ContextRole, number> = {
   pinned: 4,
 };
 
-export function diffCompiledContexts(
-  beforeWs: SpecWorkspace,
+function matchKey(
+  block: { readonly role: ContextRole; readonly ref: string },
+  remapChapterFrom?: string,
+  remapChapterTo?: string,
+): string {
+  if (block.role === "target") return "target";
+  let normalizedRef = block.ref;
+  if (
+    (block.role === "lineage" || block.role === "preamble") &&
+    remapChapterFrom &&
+    remapChapterTo &&
+    remapChapterFrom !== remapChapterTo
+  ) {
+    if (normalizedRef === remapChapterFrom) {
+      normalizedRef = remapChapterTo;
+    } else if (normalizedRef.startsWith(`${remapChapterFrom}#`)) {
+      normalizedRef = `${remapChapterTo}${normalizedRef.slice(remapChapterFrom.length)}`;
+    }
+  }
+  return `${block.role}:${normalizedRef}`;
+}
+
+export function diffCompiledContextBlocks(
+  beforeBlocks: ReadonlyArray<ParsedCompiledContextBlock>,
   currentWs: SpecWorkspace,
   targetRef: string,
   scope: RunScope,
-): { readonly targetMissing: boolean; readonly changes: ReadonlyArray<ContextDiffChange> } {
-  const before = compileContextBlocks(beforeWs, targetRef, scope);
-  const resolvedAfterRef =
-    getSection(currentWs, targetRef)?.ref ?? resolveStoredRef(currentWs, targetRef)?.ref ?? null;
-  const after =
-    resolvedAfterRef === null ? null : compileContextBlocks(currentWs, resolvedAfterRef, scope);
-  const targetMissing = after === null;
+): {
+  readonly targetMissing: boolean;
+  readonly resolvedSectionRef: string | null;
+  readonly changes: ReadonlyArray<ContextDiffChange>;
+} {
+  const resolvedTarget = getSection(currentWs, targetRef) ?? resolveStoredRef(currentWs, targetRef);
+  const after = resolvedTarget ? compileContextBlocks(currentWs, resolvedTarget.ref, scope) : null;
 
-  const beforeBlocks = before?.blocks ?? [];
-  const afterBlocks = after?.blocks ?? [];
+  if (after === null) {
+    const beforeTarget = beforeBlocks.find((b) => b.role === "target");
+    const changes: ContextDiffChange[] = beforeTarget
+      ? [
+          {
+            ref: beforeTarget.ref,
+            title: beforeTarget.title,
+            role: "target",
+            kind: "removed",
+            beforeText: beforeTarget.text,
+            afterText: null,
+          },
+        ]
+      : [];
+    return { targetMissing: true, resolvedSectionRef: null, changes };
+  }
 
-  const blockKey = (b: Block) => `${b.role}:${b.ref}`;
-  const beforeByKey = new Map(beforeBlocks.map((b) => [blockKey(b), b]));
-  const afterByKey = new Map(afterBlocks.map((b) => [blockKey(b), b]));
+  const beforeTarget = beforeBlocks.find((b) => b.role === "target");
+  const remapChapterFrom = beforeTarget?.ref.split("#")[0];
+  const remapChapterTo = after.target.chapterKey;
+
+  const afterBlocks = after.blocks;
+  const beforeByKey = new Map(
+    beforeBlocks.map((b) => [matchKey(b, remapChapterFrom, remapChapterTo), b]),
+  );
+  const afterByKey = new Map(afterBlocks.map((b) => [matchKey(b), b]));
 
   const changes: ContextDiffChange[] = [];
 
   for (const afterBlock of afterBlocks) {
-    const prevBlock = beforeByKey.get(blockKey(afterBlock));
+    const prevBlock = beforeByKey.get(matchKey(afterBlock));
     if (prevBlock !== undefined) {
       if (prevBlock.text !== afterBlock.text) {
         changes.push({
@@ -312,7 +462,7 @@ export function diffCompiledContexts(
   }
 
   for (const beforeBlock of beforeBlocks) {
-    if (!afterByKey.has(blockKey(beforeBlock))) {
+    if (!afterByKey.has(matchKey(beforeBlock, remapChapterFrom, remapChapterTo))) {
       changes.push({
         ref: beforeBlock.ref,
         title: beforeBlock.title,
@@ -326,7 +476,21 @@ export function diffCompiledContexts(
 
   changes.sort((a, b) => CONTEXT_ROLE_SORT_ORDER[a.role] - CONTEXT_ROLE_SORT_ORDER[b.role]);
 
-  return { targetMissing, changes };
+  return { targetMissing: false, resolvedSectionRef: after.target.ref, changes };
+}
+
+export function diffCompiledContexts(
+  beforeWs: SpecWorkspace,
+  currentWs: SpecWorkspace,
+  targetRef: string,
+  scope: RunScope,
+): {
+  readonly targetMissing: boolean;
+  readonly resolvedSectionRef: string | null;
+  readonly changes: ReadonlyArray<ContextDiffChange>;
+} {
+  const before = compileContextBlocks(beforeWs, targetRef, scope);
+  return diffCompiledContextBlocks(before?.blocks ?? [], currentWs, targetRef, scope);
 }
 
 export function compileContext(

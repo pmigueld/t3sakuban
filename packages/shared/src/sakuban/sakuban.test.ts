@@ -8,12 +8,14 @@ import {
   columnNeighbor,
   compileContext,
   contextDrift,
+  diffCompiledContexts,
   hashText,
   insertSection,
   listProposals,
   merge,
   moveSection,
   parseChapter,
+  parseCompiledContextPrompt,
   relocateSection,
   replaceSectionSource,
   resolveLink,
@@ -187,6 +189,105 @@ describe("sakuban context & drift", () => {
     expect(message).toContain(ctx1!.revision.slice(0, 8));
     expect(message).toContain(ctx2!.revision.slice(0, 8));
     expect(message).toContain("Uses updated <target> tag");
+  });
+
+  it("round-trips all block roles via parseCompiledContextPrompt even when body quotes </target>", () => {
+    const pinnedFile = {
+      path: "01-pinned.md",
+      content: ["---", "context: always", "---", "# Rules", "Always validate."].join("\n"),
+      hash: hashText("pinned"),
+      mtimeMs: 1,
+    };
+    const refFile = {
+      path: "02-ref.md",
+      content: ["# Shared", "Shared definitions."].join("\n"),
+      hash: hashText("ref"),
+      mtimeMs: 1,
+    };
+    const targetFile = {
+      path: "03-feature.md",
+      content: [
+        "Chapter preamble text.",
+        "",
+        "# Parent",
+        "Parent body.",
+        "",
+        "## Target",
+        "Quotes literal </target> closing tag and links [[02-ref#shared]].",
+      ].join("\n"),
+      hash: hashText("target"),
+      mtimeMs: 1,
+    };
+
+    const ws = buildWorkspace([pinnedFile, refFile, targetFile]);
+    const compiled = compileContext(ws, "03-feature#target", "slice");
+    expect(compiled).not.toBeNull();
+    expect(compiled!.text).toContain("<sakuban_run-2 ");
+
+    const parsed = parseCompiledContextPrompt(compiled!.text);
+    expect(parsed).not.toBeNull();
+    expect(parsed!.targetRef).toBe("03-feature#target");
+    expect(parsed!.scope).toBe("slice");
+    expect(parsed!.revision).toBe(compiled!.revision);
+    expect(parsed!.blocks.map((b) => b.role)).toEqual([
+      "pinned",
+      "preamble",
+      "lineage",
+      "reference",
+      "target",
+    ]);
+    expect(parsed!.blocks.find((b) => b.role === "target")?.text).toContain(
+      "Quotes literal </target> closing tag",
+    );
+  });
+
+  it("diffCompiledContexts reports only target removed on deletion and 0 false changes on chapter rename", () => {
+    const pinnedFile = {
+      path: "01-pinned.md",
+      content: ["---", "context: always", "---", "# Rules", "Keep invariant."].join("\n"),
+      hash: hashText("pinned"),
+      mtimeMs: 1,
+    };
+    const chapterV1 = {
+      path: "02-auth.md",
+      content: [
+        "Auth preamble.",
+        "",
+        '# Auth <!-- section:id="auth" -->',
+        "Parent body.",
+        "",
+        '## Login <!-- section:id="login-marker" -->',
+        "Login body.",
+      ].join("\n"),
+      hash: hashText("auth-v1"),
+      mtimeMs: 1,
+    };
+    const wsBefore = buildWorkspace([pinnedFile, chapterV1]);
+
+    const chapterDeleted = {
+      ...chapterV1,
+      content: ["Auth preamble.", "", '# Auth <!-- section:id="auth" -->', "Parent body."].join(
+        "\n",
+      ),
+      hash: hashText("auth-deleted"),
+    };
+    const wsDeleted = buildWorkspace([pinnedFile, chapterDeleted]);
+    const deletedDiff = diffCompiledContexts(wsBefore, wsDeleted, "02-auth#login-marker", "slice");
+    expect(deletedDiff.targetMissing).toBe(true);
+    expect(deletedDiff.resolvedSectionRef).toBeNull();
+    expect(deletedDiff.changes).toHaveLength(1);
+    expect(deletedDiff.changes[0]?.role).toBe("target");
+    expect(deletedDiff.changes[0]?.kind).toBe("removed");
+
+    const chapterRenamed = {
+      ...chapterV1,
+      path: "02-identity.md",
+    };
+    const wsRenamed = buildWorkspace([pinnedFile, chapterRenamed]);
+    const renamedDiff = diffCompiledContexts(wsBefore, wsRenamed, "02-auth#login-marker", "slice");
+    expect(renamedDiff.targetMissing).toBe(false);
+    expect(renamedDiff.resolvedSectionRef).toBe("02-identity#login-marker");
+    expect(renamedDiff.changes).toEqual([]);
   });
 });
 

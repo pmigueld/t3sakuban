@@ -35,11 +35,14 @@ import {
   chapterKeyOf,
   comparePaths,
   compileContext as compileSakubanContext,
+  diffCompiledContextBlocks,
   diffCompiledContexts,
   getSection,
   hashText,
   parseChapter,
+  parseCompiledContextPrompt,
   renamedChapterName,
+  resolveStoredRef,
   rewriteLinkChapters,
   sectionInChapter,
   sectionSource,
@@ -161,11 +164,6 @@ function parsePorcelainPath(line: string): string | null {
 function toSpecRelPath(repoRelPath: string, specDir: string): string {
   const prefix = `${specDir}/`;
   return repoRelPath.startsWith(prefix) ? repoRelPath.slice(prefix.length) : repoRelPath;
-}
-
-function extractTargetBlock(text: string): string | null {
-  const match = /<target(-\d+)?[^>]*>\n([\s\S]*?)\n<\/target\1>/.exec(text);
-  return match?.[2] ?? null;
 }
 
 const make = Effect.gen(function* () {
@@ -463,18 +461,16 @@ const make = Effect.gen(function* () {
     const ls = yield* runGit(workspaceRoot, [
       "ls-tree",
       "-r",
+      "-z",
       "--name-only",
       ref,
       "--",
       specDir,
     ]).pipe(Effect.orElseSucceed(() => null));
     if (ls === null || ls.code !== 0) return map;
-    const repoPaths = ls.stdout
-      .split(/\r?\n/)
-      .map((line) => line.trim())
-      .filter((line) => line.endsWith(".md"));
+    const repoPaths = ls.stdout.split("\0").filter((line) => line.endsWith(".md"));
     for (const repoPath of repoPaths) {
-      const shown = yield* runGit(workspaceRoot, ["show", `${ref}:${repoPath}`]).pipe(
+      const shown = yield* runGit(workspaceRoot, ["show", `${ref}:./${repoPath}`]).pipe(
         Effect.orElseSucceed(() => null),
       );
       if (shown !== null && shown.code === 0) {
@@ -966,15 +962,20 @@ const make = Effect.gen(function* () {
           mtimeMs: 0,
         }));
         const baseWs = buildWorkspace(baseFiles);
-        const diff = diffCompiledContexts(baseWs, currentWs, origin.sectionRef, origin.scope);
-        return {
-          threadId: input.threadId,
-          sectionRef: origin.sectionRef,
-          scope: origin.scope,
-          baselineAvailable: true,
-          targetMissing: diff.targetMissing,
-          changes: [...diff.changes],
-        };
+        const baseCompiled = compileSakubanContext(baseWs, origin.sectionRef, origin.scope, {
+          specDir,
+        });
+        if (baseCompiled !== null && baseCompiled.revision === origin.revision) {
+          const diff = diffCompiledContexts(baseWs, currentWs, origin.sectionRef, origin.scope);
+          return {
+            threadId: input.threadId,
+            sectionRef: diff.resolvedSectionRef ?? origin.sectionRef,
+            scope: origin.scope,
+            baselineAvailable: true,
+            targetMissing: diff.targetMissing,
+            changes: [...diff.changes],
+          };
+        }
       }
     }
 
@@ -987,77 +988,21 @@ const make = Effect.gen(function* () {
       null,
     );
     const firstUserText = earliestUserMessage?.text ?? null;
-    const currentCompiled = compileSakubanContext(currentWs, origin.sectionRef, origin.scope, {
-      specDir,
-    });
-
-    if (firstUserText !== null && firstUserText.length > 0) {
-      const sectionTitle =
-        getSection(currentWs, origin.sectionRef)?.title ?? origin.sectionTitle ?? origin.sectionRef;
-      const extractedBefore = extractTargetBlock(firstUserText);
-      if (currentCompiled === null) {
-        return {
-          threadId: input.threadId,
-          sectionRef: origin.sectionRef,
-          scope: origin.scope,
-          baselineAvailable: true,
-          targetMissing: true,
-          changes: [
-            {
-              ref: origin.sectionRef,
-              title: sectionTitle,
-              role: "target",
-              kind: "removed",
-              beforeText: extractedBefore ?? firstUserText,
-              afterText: null,
-            },
-          ],
-        };
-      }
-
-      const extractedAfter = extractTargetBlock(currentCompiled.text);
-      if (extractedBefore !== null && extractedAfter !== null) {
-        return {
-          threadId: input.threadId,
-          sectionRef: origin.sectionRef,
-          scope: origin.scope,
-          baselineAvailable: true,
-          targetMissing: false,
-          changes:
-            extractedBefore === extractedAfter
-              ? []
-              : [
-                  {
-                    ref: origin.sectionRef,
-                    title: sectionTitle,
-                    role: "target",
-                    kind: "modified",
-                    beforeText: extractedBefore,
-                    afterText: extractedAfter,
-                  },
-                ],
-        };
-      }
-
+    const parsed = firstUserText ? parseCompiledContextPrompt(firstUserText) : null;
+    if (parsed !== null && parsed.revision === origin.revision) {
+      const diff = diffCompiledContextBlocks(
+        parsed.blocks,
+        currentWs,
+        origin.sectionRef,
+        origin.scope,
+      );
       return {
         threadId: input.threadId,
-        sectionRef: origin.sectionRef,
+        sectionRef: diff.resolvedSectionRef ?? origin.sectionRef,
         scope: origin.scope,
         baselineAvailable: true,
-        targetMissing: false,
-        changes:
-          firstUserText === currentCompiled.text
-            ? []
-            : [
-                {
-                  ref: origin.sectionRef,
-                  title: sectionTitle,
-                  role: "target",
-                  kind: "modified",
-                  beforeText: firstUserText,
-                  afterText: currentCompiled.text,
-                },
-              ],
+        targetMissing: diff.targetMissing,
+        changes: [...diff.changes],
       };
     }
 
@@ -1066,7 +1011,9 @@ const make = Effect.gen(function* () {
       sectionRef: origin.sectionRef,
       scope: origin.scope,
       baselineAvailable: false,
-      targetMissing: currentCompiled === null,
+      targetMissing:
+        (getSection(currentWs, origin.sectionRef) ??
+          resolveStoredRef(currentWs, origin.sectionRef)) === null,
       changes: [],
     };
   });
