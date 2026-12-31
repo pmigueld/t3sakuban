@@ -29,7 +29,7 @@ import { sakubanEnvironment } from "~/state/sakuban";
 import { serverEnvironment } from "~/state/server";
 import { useAtomCommand } from "~/state/use-atom-command";
 import { useSakubanModels } from "./sakubanModels";
-import { SakubanHostResourceSummary } from "./SakubanRunTelemetry";
+import { SakubanHostResourceSummary, SakubanSelectedModelsUsage } from "./SakubanRunTelemetry";
 
 export function SakubanLaunchPopover({
   environmentId,
@@ -433,7 +433,14 @@ export function SakubanLaunchPopover({
           ) : null}
         </div>
 
-        <SakubanHostResourceSummary environmentId={environmentId} />
+        <div className="flex max-h-[min(22rem,42vh)] flex-col gap-2.5 divide-y divide-border/50 overflow-y-auto border-t border-border/60 pt-2.5 empty:hidden [&>*:not(:first-child)]:pt-2.5">
+          <SakubanSelectedModelsUsage
+            environmentId={environmentId}
+            workspaceCwd={project.workspaceRoot}
+            selected={selected}
+          />
+          <SakubanHostResourceSummary environmentId={environmentId} />
+        </div>
       </div>
     </div>
   );
