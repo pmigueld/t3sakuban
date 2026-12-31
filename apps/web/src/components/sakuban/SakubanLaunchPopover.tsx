@@ -1,5 +1,7 @@
 import { useAtomValue } from "@effect/atom-react";
-import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
+import type { EnvironmentProject } from "@t3tools/client-runtime/state/models";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import {
   compileContext,
   type RunScope,
@@ -16,37 +18,43 @@ import { ProviderModelPicker } from "~/components/chat/ProviderModelPicker";
 import { Button } from "~/components/ui/button";
 import { SharedTooltipTrigger } from "~/components/ui/shared-tooltip";
 import { Toggle, ToggleGroup } from "~/components/ui/toggle-group";
+import { resolveProviderInstanceInitials, shouldShowInstanceBadge } from "~/providerInstances";
 import { sakubanEnvironment } from "~/state/sakuban";
 import { useSakubanModels } from "./sakubanModels";
 import { SakubanHostResourceSummary } from "./SakubanRunTelemetry";
-import { useSakubanLaunch } from "./useSakubanLaunch";
 
 export function SakubanLaunchPopover({
   environmentId,
-  projectId,
-  workspaceRoot,
+  project,
   workspace,
   specDir,
   saving = false,
+  launching,
+  launchingSectionTitle,
   section,
   scope,
   onScopeChange,
-  onLaunched,
-  onRevisionMismatch,
+  onStart,
   onClose,
   onOpenComposer,
 }: {
   readonly environmentId: EnvironmentId;
-  readonly projectId: ProjectId;
-  readonly workspaceRoot: string;
+  readonly project: EnvironmentProject;
   readonly workspace: SpecWorkspace;
   readonly specDir?: string | null | undefined;
   readonly saving?: boolean;
+  readonly launching: boolean;
+  readonly launchingSectionTitle?: string | null | undefined;
   readonly section: Section;
   readonly scope: RunScope;
   readonly onScopeChange: (scope: RunScope) => void;
-  readonly onLaunched: () => void;
-  readonly onRevisionMismatch?: (() => void) | undefined;
+  readonly onStart: (input: {
+    readonly sectionRef: string;
+    readonly sectionTitle: string;
+    readonly scope: RunScope;
+    readonly models: ReadonlyArray<ModelSelection>;
+    readonly expectedRevision?: string | undefined;
+  }) => void;
   readonly onClose: () => void;
   readonly onOpenComposer: (compiledText: string) => void;
 }) {
@@ -61,8 +69,7 @@ export function SakubanLaunchPopover({
     toggleModel,
     removeModel,
     clearModels,
-  } = useSakubanModels(environmentId, projectId);
-  const { launch, launching } = useSakubanLaunch({ environmentId, projectId });
+  } = useSakubanModels(environmentId, project);
   const canPrepareLaunch = useAtomValue(
     sakubanEnvironment.prepareLaunch.permissionAtom(environmentId),
   );
@@ -87,23 +94,59 @@ export function SakubanLaunchPopover({
     return () => {
       const active = root?.ownerDocument.activeElement;
       const focusWasHere = active === root?.ownerDocument.body || root?.contains(active ?? null);
-      if (focusWasHere && previous instanceof HTMLElement) previous.focus({ preventScroll: true });
+      if (focusWasHere) {
+        if (previous instanceof HTMLElement && previous.isConnected) {
+          previous.focus({ preventScroll: true });
+        } else {
+          root
+            ?.closest<HTMLElement>('[data-sakuban="canvas-frame"]')
+            ?.focus({ preventScroll: true });
+        }
+      }
     };
   }, []);
 
-  const handleStart = async () => {
+  const handleStart = () => {
     if (launching || saving || !canLaunch || selected.length === 0) return;
-    const result = await launch({
+    onStart({
       sectionRef: section.ref,
+      sectionTitle: section.title,
       scope,
       models: selected.map((item) => item.selection),
       expectedRevision: compiled?.revision,
-      onRevisionMismatch,
     });
-    if (result.createdThreadIds.length > 0) onLaunched();
+  };
+
+  const handleRemoveModel = (key: string) => {
+    removeModel(key);
+    window.requestAnimationFrame(() => {
+      const root = rootRef.current;
+      if (!root) return;
+      const active = root.ownerDocument.activeElement;
+      if (active === root.ownerDocument.body || !root.contains(active)) {
+        const target =
+          startRef.current && !startRef.current.disabled
+            ? startRef.current
+            : (root.querySelector<HTMLButtonElement>('[data-chat-provider-model-picker="true"]') ??
+              root);
+        target.focus({ preventScroll: true });
+      }
+    });
+  };
+
+  const handleClearModels = () => {
+    clearModels();
+    window.requestAnimationFrame(() => {
+      const root = rootRef.current;
+      if (!root) return;
+      const target =
+        root.querySelector<HTMLButtonElement>('[data-chat-provider-model-picker="true"]') ?? root;
+      target.focus({ preventScroll: true });
+    });
   };
 
   const controlsDisabled = launching || saving || !canLaunch;
+  const displayTitle = launching && launchingSectionTitle ? launchingSectionTitle : section.title;
 
   return (
     <div
@@ -112,13 +155,13 @@ export function SakubanLaunchPopover({
       role="region"
       aria-label={gt`Run section`}
       data-sakuban="run-window"
-      className="flex flex-col gap-3 rounded-xl border border-border bg-popover/95 p-3.5 shadow-xl backdrop-blur-md focus:outline-none"
+      className="flex flex-col gap-3 overflow-y-auto rounded-xl border border-border bg-popover/95 p-3.5 shadow-xl backdrop-blur-md focus:outline-none"
     >
       <div className="flex items-center justify-between gap-2">
         <div className="flex min-w-0 items-center gap-1.5">
           <PlayIcon className="size-3.5 shrink-0 text-muted-foreground" />
           <span className="min-w-0 truncate text-xs font-semibold text-foreground">
-            <T>Run</T> · {section.title}
+            <T context="verb, start agents on this spec section">Run</T> · {displayTitle}
           </span>
         </div>
         <Button size="icon-xs" variant="ghost-muted" aria-label={gt`Close`} onClick={onClose}>
@@ -172,7 +215,7 @@ export function SakubanLaunchPopover({
         <div className="flex flex-col gap-2">
           <ProviderModelPicker
             environmentId={environmentId}
-            workspaceCwd={workspaceRoot}
+            workspaceCwd={project.workspaceRoot}
             activeInstanceId={activeInstanceId}
             model={activeModel}
             selectedModels={selected.map((item) => item.selection)}
@@ -197,40 +240,53 @@ export function SakubanLaunchPopover({
           />
           {selected.length > 0 ? (
             <div className="flex max-h-28 flex-wrap items-center gap-1 overflow-y-auto">
-              {selected.map((item) => (
-                <span
-                  key={item.key}
-                  className="inline-flex max-w-full items-center gap-1 rounded-md border border-border/70 bg-muted/40 py-0.5 ps-1.5 pe-1 text-xs text-foreground"
-                >
-                  <ProviderInstanceIcon
-                    driverKind={item.entry.driverKind}
-                    displayName={item.entry.displayName}
-                    accentColor={item.entry.accentColor}
-                    acpRegistryAgentId={item.entry.acpRegistryAgentId}
-                    acpRegistryIconUrl={item.entry.acpRegistryIconUrl}
-                    className="size-3.5"
-                    iconClassName="size-3.5"
-                  />
-                  <span className="truncate">{item.label}</span>
-                  <button
-                    type="button"
-                    disabled={controlsDisabled}
-                    onClick={() => removeModel(item.key)}
-                    aria-label={gt`Remove ${{ model: item.label }}`}
-                    className="inline-flex size-4 shrink-0 items-center justify-center rounded-sm text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-40"
+              {selected.map((item) => {
+                const showBadge = shouldShowInstanceBadge(item.entry, instanceEntries);
+                const badgeText = showBadge
+                  ? resolveProviderInstanceInitials(item.entry, instanceEntries)
+                  : undefined;
+                const accessibleModelName = showBadge
+                  ? `${item.label} (${item.entry.displayName})`
+                  : item.label;
+                return (
+                  <span
+                    key={item.key}
+                    className="inline-flex max-w-full items-center gap-1 rounded-md border border-border/70 bg-muted/40 py-0.5 ps-1.5 pe-1 text-xs text-foreground"
                   >
-                    <XIcon className="size-3" />
-                  </button>
-                </span>
-              ))}
+                    <ProviderInstanceIcon
+                      driverKind={item.entry.driverKind}
+                      displayName={item.entry.displayName}
+                      accentColor={item.entry.accentColor}
+                      acpRegistryAgentId={item.entry.acpRegistryAgentId}
+                      acpRegistryIconUrl={item.entry.acpRegistryIconUrl}
+                      showBadge={showBadge}
+                      badgeText={badgeText}
+                      size="compact"
+                      indicatorBackground="var(--muted)"
+                      className="size-3.5"
+                      iconClassName="size-3.5"
+                    />
+                    <span className="truncate">{item.label}</span>
+                    <button
+                      type="button"
+                      disabled={controlsDisabled}
+                      onClick={() => handleRemoveModel(item.key)}
+                      aria-label={gt`Remove ${{ model: accessibleModelName }}`}
+                      className="inline-flex size-4 shrink-0 items-center justify-center rounded-sm text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-40"
+                    >
+                      <XIcon className="size-3" />
+                    </button>
+                  </span>
+                );
+              })}
               {selected.length > 1 ? (
                 <Button
                   size="xs"
                   variant="ghost-muted"
                   disabled={controlsDisabled}
-                  onClick={clearModels}
+                  onClick={handleClearModels}
                 >
-                  <T>Clear</T>
+                  <T context="verb, clears the selected models">Clear</T>
                 </Button>
               ) : null}
             </div>
@@ -243,7 +299,7 @@ export function SakubanLaunchPopover({
           ref={startRef}
           size="xs"
           disabled={controlsDisabled || selected.length === 0}
-          onClick={() => void handleStart()}
+          onClick={handleStart}
         >
           <PlayIcon />
           {launching ? (

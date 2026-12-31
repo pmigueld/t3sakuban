@@ -970,12 +970,22 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
     if (!model) {
       return;
     }
+    const wasSelected = selectedModelKeySet.has(targetModelKey);
     const selectedSlug = handleModelSelect(model.slug, model.instanceId);
     if (selectedSlug === null) return;
     const name = flatModels.find(
       (item) => item.slug === selectedSlug && item.instanceId === model.instanceId,
     )?.name;
-    announce(gt`Model: ${{ name: name ?? selectedSlug }}`, "model-picker");
+    if (props.multiSelect) {
+      announce(
+        wasSelected
+          ? gt`Deselected ${{ name: name ?? selectedSlug }}`
+          : gt`Selected ${{ name: name ?? selectedSlug }}`,
+        "model-picker",
+      );
+    } else {
+      announce(gt`Model: ${{ name: name ?? selectedSlug }}`, "model-picker");
+    }
   };
 
   return (

@@ -71,7 +71,7 @@ export const ModelListRow = memo(function ModelListRow(props: {
               : "border-muted-foreground/45 bg-transparent",
           )}
         >
-          {props.isSelected ? <CheckIcon className="size-2.5" /> : null}
+          {props.isSelected ? <CheckIcon className="size-2.5 text-primary-foreground" /> : null}
         </span>
       ) : null}
       {/* The logo names the provider; only a sub-provider needs a second line. */}

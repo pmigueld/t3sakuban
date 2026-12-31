@@ -1,8 +1,12 @@
 import { useAtomValue } from "@effect/atom-react";
-import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
+import { resolveProvidersForCwd } from "@t3tools/client-runtime/providerSkills";
+import type { EnvironmentProject } from "@t3tools/client-runtime/state/models";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { createModelSelection, normalizeSelectionOptions } from "@t3tools/shared/model";
+import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
+import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
 import { resolveModelPickerSelectedModel } from "~/components/chat/ModelPickerContent";
@@ -21,6 +25,7 @@ import { providersIgnoringCheckedAtAtom } from "~/state/server";
 
 const LAST_MODELS_STORAGE_KEY = "t3code:sakuban:last-models";
 const LastModelsSchema = Schema.NullOr(Schema.Array(Schema.String));
+const decodeProviderInstanceId = Schema.decodeUnknownOption(ProviderInstanceId);
 
 interface SakubanSelectedModel {
   readonly key: string;
@@ -38,10 +43,10 @@ function parseModelKey(
 ): { readonly instanceId: ProviderInstanceId; readonly model: string } | null {
   const idx = raw.indexOf(":");
   if (idx <= 0 || idx >= raw.length - 1) return null;
-  const instanceId = raw.slice(0, idx);
+  const decoded = decodeProviderInstanceId(raw.slice(0, idx));
   const model = raw.slice(idx + 1);
-  if (!instanceId || !model) return null;
-  return { instanceId: ProviderInstanceId.make(instanceId), model };
+  if (Option.isNone(decoded) || !model) return null;
+  return { instanceId: decoded.value, model };
 }
 
 function resolveSelectedModel(
@@ -49,6 +54,7 @@ function resolveSelectedModel(
   model: string,
   entryById: ReadonlyMap<ProviderInstanceId, ProviderInstanceEntry>,
   optionsByInstance: ReadonlyMap<ProviderInstanceId, ReadonlyArray<ModelEsque>>,
+  explicitOptions?: ModelSelection["options"],
 ): SakubanSelectedModel | null {
   const entry = entryById.get(instanceId);
   if (!entry || !isProviderInstancePickerReady(entry)) return null;
@@ -68,7 +74,7 @@ function resolveSelectedModel(
       createModelSelection(
         instanceId,
         option.slug,
-        rememberedModelOptions(instanceId, option.slug),
+        explicitOptions ?? rememberedModelOptions(instanceId, option.slug),
       ),
       entry.driverKind,
       modelCapabilities,
@@ -78,7 +84,7 @@ function resolveSelectedModel(
 
 export function useSakubanModels(
   environmentId: EnvironmentId,
-  projectId: ProjectId,
+  project: EnvironmentProject,
 ): {
   readonly instanceEntries: ReadonlyArray<ProviderInstanceEntry>;
   readonly modelOptionsByInstance: ReadonlyMap<ProviderInstanceId, ReadonlyArray<ModelEsque>>;
@@ -89,33 +95,62 @@ export function useSakubanModels(
   readonly removeModel: (key: string) => void;
   readonly clearModels: () => void;
 } {
-  const providers = useAtomValue(providersIgnoringCheckedAtAtom(environmentId));
+  const rawProviders = useAtomValue(providersIgnoringCheckedAtAtom(environmentId));
+  const providers = resolveProvidersForCwd(rawProviders, project.workspaceRoot);
   const settings = useEnvironmentSettings(environmentId);
   const [rememberedKeys, setRememberedKeys] = useLocalStorage(
-    LAST_MODELS_STORAGE_KEY,
+    `${LAST_MODELS_STORAGE_KEY}:${environmentId}`,
     null,
     LastModelsSchema,
   );
 
-  const instanceEntries = providerInstanceEntriesFor(providers, settings, projectId);
+  const instanceEntries = providerInstanceEntriesFor(providers, settings, project.id);
   const entryById = new Map(instanceEntries.map((entry) => [entry.instanceId, entry] as const));
   const baseOptionsByInstance = getCustomModelOptionsByInstance(settings, providers);
 
   const resolveDefaultModel = (): SakubanSelectedModel | null => {
-    const projectOverride = settings.projectSettingsOverrides[projectId]?.defaultModelSelection;
-    const defaultSelection =
-      projectOverride ??
-      settings.defaultModelSelection ??
-      resolveProjectDefaultProviderModelSelection(providers, settings, projectId);
-    const resolvedDefault = defaultSelection
-      ? resolveSelectedModel(
-          defaultSelection.instanceId,
-          defaultSelection.model,
-          entryById,
-          baseOptionsByInstance,
-        )
-      : null;
-    if (resolvedDefault) return resolvedDefault;
+    const projectResolved = resolveProjectSettings(settings, project.id, project);
+    const projectDefault = projectResolved.settings.defaultModelSelection;
+    if (projectDefault) {
+      const resolved = resolveSelectedModel(
+        projectDefault.instanceId,
+        projectDefault.model,
+        entryById,
+        baseOptionsByInstance,
+        projectDefault.options,
+      );
+      if (resolved) return resolved;
+    }
+
+    const skipEnvDefault =
+      projectResolved.sources.defaultModelSelection === "project" && projectDefault === null;
+    if (!skipEnvDefault && settings.defaultModelSelection) {
+      const resolved = resolveSelectedModel(
+        settings.defaultModelSelection.instanceId,
+        settings.defaultModelSelection.model,
+        entryById,
+        baseOptionsByInstance,
+        settings.defaultModelSelection.options,
+      );
+      if (resolved) return resolved;
+    }
+
+    const providerDefault = resolveProjectDefaultProviderModelSelection(
+      providers,
+      settings,
+      project.id,
+    );
+    if (providerDefault) {
+      const resolved = resolveSelectedModel(
+        providerDefault.instanceId,
+        providerDefault.model,
+        entryById,
+        baseOptionsByInstance,
+        providerDefault.options,
+      );
+      if (resolved) return resolved;
+    }
+
     const readyEntry =
       instanceEntries.find(isProviderInstancePickerReady) ?? instanceEntries[0] ?? null;
     if (!readyEntry) return null;
@@ -134,9 +169,13 @@ export function useSakubanModels(
   };
 
   let selected: SakubanSelectedModel[] = [];
+  let usedFallback = false;
   if (rememberedKeys === null) {
     const fallback = resolveDefaultModel();
-    if (fallback) selected = [fallback];
+    if (fallback) {
+      selected = [fallback];
+      usedFallback = true;
+    }
   } else {
     const seen = new Set<string>();
     for (const raw of rememberedKeys) {
@@ -155,7 +194,10 @@ export function useSakubanModels(
     }
     if (rememberedKeys.length > 0 && selected.length === 0) {
       const fallback = resolveDefaultModel();
-      if (fallback) selected = [fallback];
+      if (fallback) {
+        selected = [fallback];
+        usedFallback = true;
+      }
     }
   }
 
@@ -175,13 +217,29 @@ export function useSakubanModels(
 
   const toggleModel = (instanceId: ProviderInstanceId, model: string) => {
     const key = toModelKey(instanceId, model);
-    const keys = selected.map((item) => item.key);
-    const next = keys.includes(key) ? keys.filter((other) => other !== key) : [...keys, key];
-    setRememberedKeys(next);
+    const isCurrentlySelected = selected.some((item) => item.key === key);
+    if (isCurrentlySelected) {
+      if (usedFallback || selected.length === 1) {
+        setRememberedKeys([]);
+      } else {
+        const base = rememberedKeys ?? selected.map((item) => item.key);
+        setRememberedKeys(base.filter((other) => other !== key));
+      }
+      return;
+    }
+    const base = usedFallback
+      ? [...(rememberedKeys ?? []), ...selected.map((item) => item.key)]
+      : (rememberedKeys ?? selected.map((item) => item.key));
+    setRememberedKeys(base.includes(key) ? base : [...base, key]);
   };
 
   const removeModel = (key: string) => {
-    setRememberedKeys(selected.map((item) => item.key).filter((other) => other !== key));
+    if (usedFallback || (selected.length === 1 && selected[0]?.key === key)) {
+      setRememberedKeys([]);
+      return;
+    }
+    const base = rememberedKeys ?? selected.map((item) => item.key);
+    setRememberedKeys(base.filter((other) => other !== key));
   };
 
   const clearModels = () => {

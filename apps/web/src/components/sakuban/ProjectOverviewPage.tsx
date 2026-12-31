@@ -7,6 +7,7 @@ import {
 } from "@t3tools/client-runtime/sakuban";
 import { selectProjectGroupingSettings } from "@t3tools/client-runtime/state/project-grouping";
 import type { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import {
   getChildren,
   getSection,
@@ -73,6 +74,7 @@ import { SakubanLaunchPopover } from "./SakubanLaunchPopover";
 import { SakubanSearchInput } from "./SakubanSearchInput";
 import { SakubanSectionMeta } from "./SakubanSectionMeta";
 import { SakubanSpecBrowser } from "./SakubanSpecBrowser";
+import { useSakubanLaunch } from "./useSakubanLaunch";
 import { useSakubanWorkspace } from "./useSakubanWorkspace";
 
 type SakubanPageView = "overview" | "board";
@@ -141,6 +143,7 @@ export function ProjectOverviewPage() {
 
   const controller = useSakubanWorkspace({ environmentId, projectId });
   const workspace = controller.workspace;
+  const { launch, launching } = useSakubanLaunch({ environmentId, projectId });
 
   const workspaceMetaQuery = useEnvironmentQuery(
     environmentId !== null && projectId !== null
@@ -172,6 +175,11 @@ export function ProjectOverviewPage() {
     readonly scopeKey: string;
     readonly open: boolean;
   }>({ scopeKey: "", open: false });
+  const [launchingTarget, setLaunchingTarget] = useState<{
+    readonly scopeKey: string;
+    readonly sectionRef: string;
+    readonly sectionTitle: string;
+  } | null>(null);
   const [scope, setScope] = useState<RunScope>("slice");
   const [revealKey, setRevealKey] = useState(0);
   const [treeSyncId, setTreeSyncId] = useState(0);
@@ -202,7 +210,15 @@ export function ProjectOverviewPage() {
   const editingRef = editingState?.scopeKey === scopeKey ? editingState.ref : null;
   const setEditingRef = (ref: string | null) =>
     setEditingState(ref === null ? null : { scopeKey, ref });
+  const editorDirtyRef = useRef(false);
+  const editSessionRef = useRef(0);
+  const launchSessionRef = useRef(0);
+  const editingBaseHashRef = useRef<string | null>(null);
+  const discardDialogOpenRef = useRef(false);
+  const isOnBoardRef = useRef(activeView === "board");
+
   const setRunOpen = (next: boolean | ((prev: boolean) => boolean)) => {
+    launchSessionRef.current += 1;
     if (typeof next === "function") {
       setRunOpenState((prev) => {
         const current = prev.scopeKey === scopeKey && prev.open;
@@ -212,12 +228,6 @@ export function ProjectOverviewPage() {
       setRunOpenState({ scopeKey, open: next });
     }
   };
-
-  const editorDirtyRef = useRef(false);
-  const editSessionRef = useRef(0);
-  const editingBaseHashRef = useRef<string | null>(null);
-  const discardDialogOpenRef = useRef(false);
-  const isOnBoardRef = useRef(activeView === "board");
 
   useBlocker({
     shouldBlockFn: async () => {
@@ -384,6 +394,7 @@ export function ProjectOverviewPage() {
 
   const handleSwitchView = (nextView: SakubanPageView) => {
     guardDirty(() => {
+      setRunOpen(false);
       if (nextView === "overview") {
         updateSearch({ view: "overview", mode: undefined });
       } else {
@@ -400,6 +411,7 @@ export function ProjectOverviewPage() {
   };
 
   const applySelectSection = (ref: string) => {
+    launchSessionRef.current += 1;
     setSelectedChapterState(null);
     setLocalSelection({ scopeKey, urlRef, ref });
   };
@@ -455,6 +467,7 @@ export function ProjectOverviewPage() {
   };
 
   const handleOpenBoard = (sectionRef?: string) => {
+    setRunOpen(false);
     setCompareThreadIds(null);
     updateSearch({
       view: "board",
@@ -478,6 +491,7 @@ export function ProjectOverviewPage() {
   const handleOpenThread = (threadId: ThreadId) => {
     if (!environmentId) return;
     guardDirty(() => {
+      setRunOpen(false);
       if (!sidebar.isMobile) sidebar.setOpen(true, { persist: false });
       void navigate({
         to: "/$environmentId/$threadId",
@@ -488,6 +502,7 @@ export function ProjectOverviewPage() {
 
   const handleSelectCheckout = (nextEnv: EnvironmentId, nextProject: ProjectId) => {
     guardDirty(() => {
+      setRunOpen(false);
       updateSearch({ env: nextEnv, project: nextProject });
     });
   };
@@ -495,9 +510,36 @@ export function ProjectOverviewPage() {
   const handleCreateNewThread = () => {
     if (!environmentId || !projectId) return;
     guardDirty(() => {
+      setRunOpen(false);
       if (!sidebar.isMobile) sidebar.setOpen(true, { persist: false });
       void handleNewThread(scopeProjectRef(environmentId, projectId));
     });
+  };
+
+  const handleStartLaunch = async (input: {
+    readonly sectionRef: string;
+    readonly sectionTitle: string;
+    readonly scope: RunScope;
+    readonly models: ReadonlyArray<ModelSelection>;
+    readonly expectedRevision?: string | undefined;
+  }) => {
+    const token = launchSessionRef.current;
+    setLaunchingTarget({
+      scopeKey,
+      sectionRef: input.sectionRef,
+      sectionTitle: input.sectionTitle,
+    });
+    const result = await launch({
+      sectionRef: input.sectionRef,
+      scope: input.scope,
+      models: input.models,
+      expectedRevision: input.expectedRevision,
+      onRevisionMismatch: controller.refresh,
+    });
+    setLaunchingTarget(null);
+    if (result.createdThreadIds.length > 0 && launchSessionRef.current === token) {
+      setRunOpen(false);
+    }
   };
 
   const handleOpenComposerFromLaunch = (compiledText: string) => {
@@ -515,6 +557,7 @@ export function ProjectOverviewPage() {
 
   const handleOpenSettings = () => {
     guardDirty(() => {
+      setRunOpen(false);
       void navigate({
         to: "/settings/projects",
         search: { project: projectKey },
@@ -994,33 +1037,35 @@ export function ProjectOverviewPage() {
                           />
                         ) : null
                       }
+                      floatingOverlay={
+                        runOpen && selectedSection && environmentId && activeProject ? (
+                          <div className="pointer-events-none absolute inset-3 z-30 flex items-end justify-end">
+                            <div className="pointer-events-auto flex max-h-full w-full max-w-96 flex-col">
+                              <SakubanLaunchPopover
+                                environmentId={environmentId}
+                                project={activeProject}
+                                workspace={workspace}
+                                specDir={controller.specDir}
+                                saving={controller.saving}
+                                launching={launching}
+                                launchingSectionTitle={
+                                  launchingTarget?.scopeKey === scopeKey
+                                    ? launchingTarget.sectionTitle
+                                    : null
+                                }
+                                section={selectedSection}
+                                scope={scope}
+                                onScopeChange={setScope}
+                                onStart={(input) => void handleStartLaunch(input)}
+                                onOpenComposer={handleOpenComposerFromLaunch}
+                                onClose={() => setRunOpen(false)}
+                              />
+                            </div>
+                          </div>
+                        ) : null
+                      }
                     />
                   )}
-                  {runOpen &&
-                  boardMode === "columns" &&
-                  selectedSection &&
-                  environmentId &&
-                  projectId ? (
-                    <div className="pointer-events-none absolute inset-x-4 bottom-4 z-30 flex justify-end sm:inset-x-auto sm:end-4 sm:w-96">
-                      <div className="pointer-events-auto w-full">
-                        <SakubanLaunchPopover
-                          environmentId={environmentId}
-                          projectId={projectId}
-                          workspaceRoot={activeProject.workspaceRoot}
-                          workspace={workspace}
-                          specDir={controller.specDir}
-                          saving={controller.saving}
-                          section={selectedSection}
-                          scope={scope}
-                          onScopeChange={setScope}
-                          onLaunched={() => setRunOpen(false)}
-                          onRevisionMismatch={controller.refresh}
-                          onOpenComposer={handleOpenComposerFromLaunch}
-                          onClose={() => setRunOpen(false)}
-                        />
-                      </div>
-                    </div>
-                  ) : null}
                 </div>
               </div>
             )}

@@ -17,7 +17,7 @@ import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import * as Cause from "effect/Cause";
 import { getMessages, part, plural, useGT } from "gt-react";
-import { useState } from "react";
+import { useRef, useState } from "react";
 
 import { toastManager } from "~/components/ui/toast";
 import { randomUUID } from "~/lib/utils";
@@ -54,12 +54,19 @@ export function useSakubanLaunch(input: UseSakubanLaunchInput) {
   const prepareLaunchCmd = useAtomCommand(sakubanEnvironment.prepareLaunch);
   const launchThreadCmd = useAtomCommand(sakubanEnvironment.launchThread);
   const [launching, setLaunching] = useState(false);
+  const launchingRef = useRef(false);
 
   const launch = async (request: SakubanLaunchRequest): Promise<SakubanLaunchResult> => {
-    if (environmentId === null || projectId === null || request.models.length === 0) {
+    if (
+      launchingRef.current ||
+      environmentId === null ||
+      projectId === null ||
+      request.models.length === 0
+    ) {
       return { createdThreadIds: [], failedCount: 0, prepared: null };
     }
 
+    launchingRef.current = true;
     setLaunching(true);
     const preparedResult = await prepareLaunchCmd({
       environmentId,
@@ -74,6 +81,7 @@ export function useSakubanLaunch(input: UseSakubanLaunchInput) {
     });
 
     if (preparedResult._tag === "Failure") {
+      launchingRef.current = false;
       setLaunching(false);
       const failure = Cause.squash(preparedResult.cause);
       const isRevisionMismatch =
@@ -99,6 +107,16 @@ export function useSakubanLaunch(input: UseSakubanLaunchInput) {
     }
 
     const prepared = preparedResult.value;
+    if (prepared.baseRef === null && request.models.length > 1) {
+      launchingRef.current = false;
+      setLaunching(false);
+      toastManager.add({
+        title: gt`Multiple models need Git`,
+        description: gt`Initialize Git with at least one commit to run multiple models in isolated worktrees.`,
+        type: "warning",
+      });
+      return { createdThreadIds: [], failedCount: request.models.length, prepared };
+    }
     const workspaceStrategy =
       prepared.baseRef !== null
         ? {
@@ -150,6 +168,7 @@ export function useSakubanLaunch(input: UseSakubanLaunchInput) {
       ),
     );
 
+    launchingRef.current = false;
     setLaunching(false);
 
     const createdThreadIds: ThreadId[] = [];
