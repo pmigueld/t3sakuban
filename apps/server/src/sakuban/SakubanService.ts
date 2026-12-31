@@ -386,8 +386,8 @@ const make = Effect.gen(function* () {
         const relEntry = relPrefix ? `${relPrefix}/${entry}` : entry;
         const realEntry = yield* realPathOrFallback(absEntry);
         if (!isContainedIn(path, realSpecRoot, realEntry)) continue;
-        const stat = yield* fileSystem.stat(absEntry).pipe(Effect.orElseSucceed(() => null));
-        if (stat === null) continue;
+        const stat = yield* fileSystem.lstat(absEntry).pipe(Effect.orElseSucceed(() => null));
+        if (stat === null || stat.type === "SymbolicLink") continue;
         if (stat.type === "Directory") {
           if (visitedDirs.has(realEntry)) continue;
           visitedDirs.add(realEntry);
