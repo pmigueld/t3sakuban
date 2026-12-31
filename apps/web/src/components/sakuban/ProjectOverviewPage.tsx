@@ -49,6 +49,7 @@ import { requestConfirmDialog } from "~/confirmDialog";
 import { isElectron } from "~/env";
 import { useNewThreadHandler } from "~/hooks/useHandleNewThread";
 import { useLocalStorage } from "~/hooks/useLocalStorage";
+import { useMediaQuery } from "~/hooks/useMediaQuery";
 import { useClientSettings } from "~/hooks/useSettings";
 import { useStableCallback } from "~/hooks/useStableCallback";
 import { isMacPlatform } from "~/lib/utils";
@@ -95,6 +96,26 @@ const NO_PROJECT_THREADS_ATOM = Atom.make<ReadonlyArray<EnvironmentThreadShell>>
 );
 
 const FALSE_ATOM = Atom.make(false).pipe(Atom.withLabel("sakuban:permission-false"));
+
+function hasVisibleBlockingOverlay(doc: Document): boolean {
+  const candidates = doc.querySelectorAll<HTMLElement>(
+    '[role="dialog"], [role="alertdialog"], [role="menu"]',
+  );
+  for (const el of candidates) {
+    if (
+      el.closest('[data-slot^="toast"]') !== null ||
+      el.hasAttribute("hidden") ||
+      el.getAttribute("aria-hidden") === "true" ||
+      el.hasAttribute("data-closed") ||
+      el.dataset.state === "closed"
+    ) {
+      continue;
+    }
+    const rect = el.getBoundingClientRect();
+    if (rect.width > 0 && rect.height > 0) return true;
+  }
+  return false;
+}
 
 export function ProjectOverviewPage() {
   const gt = useGT();
@@ -182,6 +203,16 @@ export function ProjectOverviewPage() {
     readonly ref: string;
   } | null>(null);
   const [auxPanelState, setAuxPanelState] = useState<SakubanAuxPanelState | null>(null);
+  const [checkpointDraft, setCheckpointDraft] = useState("");
+  const isNarrowOverlay = useMediaQuery("max-lg");
+  const viewModeKey = `${scopeKey}:${activeView}:${boardMode}`;
+  const [prevViewModeKey, setPrevViewModeKey] = useState(viewModeKey);
+  if (viewModeKey !== prevViewModeKey) {
+    setPrevViewModeKey(viewModeKey);
+    if (auxPanelState?.kind === "run" && (activeView !== "board" || boardMode !== "columns")) {
+      setAuxPanelState(null);
+    }
+  }
   const [launchingTarget, setLaunchingTarget] = useState<{
     readonly scopeKey: string;
     readonly sectionRef: string;
@@ -222,26 +253,9 @@ export function ProjectOverviewPage() {
   const discardDialogOpenRef = useRef(false);
   const isOnBoardRef = useRef(activeView === "board");
 
-  const restoreBoardFocus = () => {
-    requestAnimationFrame(() => {
-      const active = document.activeElement;
-      if (
-        active === null ||
-        active === document.body ||
-        active.closest('[data-sakuban="aux-panel"]') !== null
-      ) {
-        const target =
-          document.querySelector<HTMLElement>('[data-sakuban="canvas-frame"]') ??
-          document.querySelector<HTMLElement>('[data-sakuban="document"]');
-        target?.focus({ preventScroll: true });
-      }
-    });
-  };
-
   const closeAuxPanel = () => {
     launchSessionRef.current += 1;
     setAuxPanelState(null);
-    restoreBoardFocus();
   };
 
   const setRunOpen = (next: boolean | ((prev: boolean) => boolean)) => {
@@ -623,73 +637,6 @@ export function ProjectOverviewPage() {
     });
   };
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- binds board-level R (Run), Escape, and Cmd+Z / Cmd+Shift+Z keyboard shortcuts
-  useEffect(() => {
-    const onBoard = activeView === "board" && boardMode !== "compare";
-    if (!onBoard && activeAuxPanel === null) return;
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.defaultPrevented) return;
-      if (event.key === "Escape") {
-        if (activeAuxPanel !== null) {
-          if (
-            isModelPickerOpen(document) ||
-            document.querySelector('[role="dialog"], [role="alertdialog"], [role="menu"]') !== null
-          ) {
-            return;
-          }
-          event.preventDefault();
-          closeAuxPanel();
-        } else if (onBoard && editingRef !== null) {
-          event.preventDefault();
-          guardDirty(handleCancelEdit);
-        }
-        return;
-      }
-
-      if (!onBoard) return;
-
-      if ((event.metaKey || event.ctrlKey) && !event.altKey && event.key.toLowerCase() === "z") {
-        if (!canWrite || isEditableTarget(event.target)) return;
-        event.preventDefault();
-        if (event.shiftKey) {
-          if (controller.canRedo && !controller.saving) {
-            void controller.redo().then((ref) => {
-              if (ref && isOnBoardRef.current) handleSelectSection(ref);
-            });
-          }
-        } else if (controller.canUndo && !controller.saving) {
-          void controller.undo().then((ref) => {
-            if (ref && isOnBoardRef.current) handleSelectSection(ref);
-          });
-        }
-        return;
-      }
-
-      if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
-      if (editingRef !== null || !canLaunch || isEditableTarget(event.target)) return;
-      if (event.key.toLowerCase() === "r" && effectiveSelectedRef && boardMode === "columns") {
-        event.preventDefault();
-        setRunOpen((prev) => !prev);
-      }
-    };
-    window.addEventListener("keydown", handleKeyDown);
-    return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [
-    activeAuxPanel,
-    activeView,
-    boardMode,
-    canLaunch,
-    canWrite,
-    closeAuxPanel,
-    controller,
-    editingRef,
-    effectiveSelectedRef,
-    guardDirty,
-    handleCancelEdit,
-    handleSelectSection,
-    setRunOpen,
-  ]);
-
   const renderCardMeta = (section: Section, isSelected: boolean) =>
     environmentId && workspace ? (
       <SakubanSectionMeta
@@ -801,12 +748,102 @@ export function ProjectOverviewPage() {
           section={selectedSection}
           gitBranch={gitBranch}
           dirtySpecFiles={controller.dirtySpecFiles}
+          draftMessage={checkpointDraft}
+          onDraftMessageChange={setCheckpointDraft}
           onCheckpoint={controller.checkpoint}
           onClose={closeAuxPanel}
         />
       );
     }
   }
+
+  const hasAuxPanel = auxPanelContent !== null;
+  const auxPanelKey =
+    activeAuxPanel === null
+      ? ""
+      : activeAuxPanel.kind === "spec-diff" || activeAuxPanel.kind === "proposals"
+        ? `${activeAuxPanel.kind}:${activeAuxPanel.threadId ?? ""}`
+        : activeAuxPanel.kind;
+  const mainContentInert = hasAuxPanel && isNarrowOverlay;
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- binds board-level R (Run), Escape, and Cmd+Z / Cmd+Shift+Z keyboard shortcuts
+  useEffect(() => {
+    const onBoard = activeView === "board" && boardMode !== "compare";
+    if (!onBoard && !hasAuxPanel) return;
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented) return;
+      if (event.key === "Escape") {
+        if (hasAuxPanel) {
+          if (isModelPickerOpen(document) || hasVisibleBlockingOverlay(document)) return;
+          event.preventDefault();
+          closeAuxPanel();
+          return;
+        }
+        if (onBoard && editingRef !== null) {
+          event.preventDefault();
+          guardDirty(handleCancelEdit);
+        }
+        return;
+      }
+
+      if (!onBoard) return;
+
+      if ((event.metaKey || event.ctrlKey) && !event.altKey && event.key.toLowerCase() === "z") {
+        if (
+          !canWrite ||
+          isEditableTarget(event.target) ||
+          (event.target instanceof Element &&
+            event.target.closest('[data-sakuban="aux-panel"]') !== null)
+        ) {
+          return;
+        }
+        event.preventDefault();
+        if (event.shiftKey) {
+          if (controller.canRedo && !controller.saving) {
+            void controller.redo().then((ref) => {
+              if (ref && isOnBoardRef.current) handleSelectSection(ref);
+            });
+          }
+        } else if (controller.canUndo && !controller.saving) {
+          void controller.undo().then((ref) => {
+            if (ref && isOnBoardRef.current) handleSelectSection(ref);
+          });
+        }
+        return;
+      }
+
+      if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
+      if (editingRef !== null || !canLaunch || isEditableTarget(event.target)) return;
+      if (event.key.toLowerCase() === "r" && effectiveSelectedRef && boardMode === "columns") {
+        if (
+          !runOpen &&
+          event.target instanceof Element &&
+          event.target.closest('[data-sakuban="aux-panel"]') !== null
+        ) {
+          return;
+        }
+        event.preventDefault();
+        setRunOpen((prev) => !prev);
+      }
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [
+    activeView,
+    boardMode,
+    canLaunch,
+    canWrite,
+    closeAuxPanel,
+    controller,
+    editingRef,
+    effectiveSelectedRef,
+    guardDirty,
+    handleCancelEdit,
+    handleSelectSection,
+    hasAuxPanel,
+    runOpen,
+    setRunOpen,
+  ]);
 
   return (
     <SidebarInset className="flex h-full min-h-0 flex-col">
@@ -881,7 +918,10 @@ export function ProjectOverviewPage() {
       </WorkspacePageHeader>
 
       <div className="relative flex min-h-0 flex-1 overflow-hidden">
-        <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+        <div
+          className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden @container"
+          inert={mainContentInert}
+        >
           {!activeProject ? (
             <div className="flex h-full items-center justify-center p-8 text-sm text-muted-foreground">
               <T>Project not found.</T>
@@ -931,7 +971,7 @@ export function ProjectOverviewPage() {
             />
           ) : (
             <>
-              <div className="flex shrink-0 flex-wrap items-center justify-between gap-x-3 gap-y-1.5 border-b border-border/60 bg-background/80 px-4 py-1.5 md:grid md:grid-cols-[1fr_auto_1fr]">
+              <div className="flex shrink-0 flex-wrap items-center justify-between gap-x-3 gap-y-1.5 border-b border-border/60 bg-background/80 px-4 py-1.5 @3xl:grid @3xl:grid-cols-[1fr_auto_1fr]">
                 <div className="flex items-center gap-2">
                   {boardMode === "compare" ? (
                     <Button
@@ -1032,12 +1072,12 @@ export function ProjectOverviewPage() {
                     <button
                       type="button"
                       onClick={handleOpenHistory}
-                      className="inline-flex flex-wrap items-center gap-1.5 rounded-md border border-border/70 bg-muted/40 px-2 py-0.5 text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring md:flex-nowrap md:whitespace-nowrap"
+                      className="inline-flex flex-wrap items-center gap-1.5 rounded-md border border-border/70 bg-muted/40 px-2 py-0.5 text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring @3xl:flex-nowrap @3xl:whitespace-nowrap"
                     >
                       {gitBranch ? (
                         <span
                           dir="ltr"
-                          className="inline-flex items-center gap-1 font-mono break-all md:break-normal md:whitespace-nowrap"
+                          className="inline-flex items-center gap-1 font-mono break-all @3xl:break-normal @3xl:whitespace-nowrap"
                         >
                           <GitBranchIcon className="size-3 shrink-0" />
                           {gitBranch}
@@ -1199,7 +1239,13 @@ export function ProjectOverviewPage() {
           )}
         </div>
         {auxPanelContent !== null ? (
-          <SakubanAuxPanel ariaLabel={auxPanelAriaLabel}>{auxPanelContent}</SakubanAuxPanel>
+          <SakubanAuxPanel
+            ariaLabel={auxPanelAriaLabel}
+            panelKey={auxPanelKey}
+            onClose={closeAuxPanel}
+          >
+            {auxPanelContent}
+          </SakubanAuxPanel>
         ) : null}
       </div>
 

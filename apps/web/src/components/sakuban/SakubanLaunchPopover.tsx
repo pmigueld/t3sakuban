@@ -109,28 +109,14 @@ export function SakubanLaunchPopover({
     void refreshProviders({ environmentId, input: { modelCatalogOnly: true } });
   }, [environmentId, refreshProviders, registry]);
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- moves DOM focus to Start (or search input) on open and back on close, so the board keeps its keys
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- moves DOM focus to Start (or search input) on open before SakubanAuxPanel's fallback focus runs
   useEffect(() => {
     const root = rootRef.current;
-    const previous = root?.ownerDocument.activeElement;
     const target =
       startRef.current && !startRef.current.disabled
         ? startRef.current
         : (searchInputRef.current ?? root);
     target?.focus({ preventScroll: true });
-    return () => {
-      const active = root?.ownerDocument.activeElement;
-      const focusWasHere = active === root?.ownerDocument.body || root?.contains(active ?? null);
-      if (focusWasHere) {
-        if (previous instanceof HTMLElement && previous.isConnected) {
-          previous.focus({ preventScroll: true });
-        } else {
-          root?.ownerDocument
-            .querySelector<HTMLElement>('[data-sakuban="canvas-frame"], [data-sakuban="document"]')
-            ?.focus({ preventScroll: true });
-        }
-      }
-    };
   }, []);
 
   const focusEffort = () => {
@@ -214,8 +200,6 @@ export function SakubanLaunchPopover({
     <div
       ref={rootRef}
       tabIndex={-1}
-      role="region"
-      aria-label={gt`Run section`}
       data-sakuban="run-panel"
       className="flex h-full min-h-0 flex-1 flex-col overflow-hidden bg-background focus:outline-none"
     >
@@ -356,7 +340,7 @@ export function SakubanLaunchPopover({
         )}
       </div>
 
-      <div className="@container flex min-h-0 flex-1 flex-col overflow-hidden">
+      <div className="@container flex min-h-0 flex-1 flex-col overflow-y-auto">
         {activeInstanceId === null ? (
           <div className="flex flex-1 items-center justify-center p-4 text-center text-xs text-muted-foreground">
             <T>No models available on this machine.</T>
@@ -364,37 +348,39 @@ export function SakubanLaunchPopover({
         ) : (
           <DockedPickerContext value={{ modelLabel: inspected?.label ?? "" }}>
             <div className="flex min-h-0 flex-1 flex-col @md:flex-row">
-              <ModelPickerContent
-                inline
-                multiSelect
-                searchInputRef={searchInputRef}
-                environmentId={environmentId}
-                workspaceCwd={project.workspaceRoot}
-                activeInstanceId={activeInstanceId}
-                model={activeModel}
-                selectedModels={selected.map((item) => item.selection)}
-                inspectedModelKey={inspectedModelKey}
-                modelEffortLabels={modelEffortLabels}
-                focusInstanceSignal={focusInstanceSignal}
-                onToggleModel={toggleModel}
-                onInspectModel={(instanceId, model) => setInspectedKey(`${instanceId}:${model}`)}
-                onInstanceModelChange={toggleModel}
-                onFocusEffort={focusEffort}
-                onRequestClose={onClose}
-                lockedProvider={null}
-                instanceEntries={instanceEntries}
-                modelOptionsByInstance={modelOptionsByInstance}
-                terminalOpen={false}
-                getModelDisabledReason={() =>
-                  controlsDisabled ? gt`Model picker is disabled` : null
-                }
-                onOpenProviderSetup={(instanceId) =>
-                  void navigate({
-                    to: "/settings/providers",
-                    search: { environmentId, instanceId },
-                  })
-                }
-              />
+              <div className="flex min-h-48 min-w-0 flex-1 flex-col overflow-hidden">
+                <ModelPickerContent
+                  inline
+                  multiSelect
+                  searchInputRef={searchInputRef}
+                  environmentId={environmentId}
+                  workspaceCwd={project.workspaceRoot}
+                  activeInstanceId={activeInstanceId}
+                  model={activeModel}
+                  selectedModels={selected.map((item) => item.selection)}
+                  inspectedModelKey={inspectedModelKey}
+                  modelEffortLabels={modelEffortLabels}
+                  focusInstanceSignal={focusInstanceSignal}
+                  onToggleModel={toggleModel}
+                  onInspectModel={(instanceId, model) => setInspectedKey(`${instanceId}:${model}`)}
+                  onInstanceModelChange={toggleModel}
+                  onFocusEffort={focusEffort}
+                  onRequestClose={onClose}
+                  lockedProvider={null}
+                  instanceEntries={instanceEntries}
+                  modelOptionsByInstance={modelOptionsByInstance}
+                  terminalOpen={false}
+                  getModelDisabledReason={() =>
+                    controlsDisabled ? gt`Model picker is disabled` : null
+                  }
+                  onOpenProviderSetup={(instanceId) =>
+                    void navigate({
+                      to: "/settings/providers",
+                      search: { environmentId, instanceId },
+                    })
+                  }
+                />
+              </div>
               <div
                 ref={effortColumnRef}
                 data-model-picker-effort

@@ -457,6 +457,7 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
   const [selectedInstanceId, setSelectedInstanceId] = useState<ProviderInstanceId | "favorites">(
     () => {
       if (
+        (props.inline && props.inspectedModelKey) ||
         props.lockedProvider !== null ||
         activeInstanceHasSelectableUnavailableModel ||
         activeInstanceNeedsSetup
@@ -482,36 +483,74 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
       return hasPickableFavorite ? "favorites" : props.activeInstanceId;
     },
   );
+  const favoritesSet = new Set(favorites.map((fav) => providerModelKey(fav.provider, fav.model)));
+  const resolveModelExpansion = (key: string | null | undefined) => {
+    if (!key) return null;
+    const parsed = parseModelPickerModelKey(key);
+    if (!parsed) return null;
+    const option = modelOptionsByInstance
+      .get(parsed.instanceId)
+      ?.find((candidate) => candidate.slug === parsed.slug);
+    if (!option) return null;
+    return {
+      legacyInstanceId: option.isLegacy ? parsed.instanceId : null,
+      subProviderKey: option.subProvider
+        ? modelPickerSubProviderSectionKey(parsed.instanceId, option.subProvider)
+        : null,
+    };
+  };
+  const [expandedLegacyInstances, setExpandedLegacyInstances] = useState(() => {
+    const initial = new Set<ProviderInstanceId>(
+      activeModel?.isLegacy &&
+        !favoritesSet.has(providerModelKey(props.activeInstanceId, activeModelSlug))
+        ? [props.activeInstanceId]
+        : [],
+    );
+    if (props.inline) {
+      const inspected = resolveModelExpansion(props.inspectedModelKey);
+      if (inspected?.legacyInstanceId) {
+        initial.add(inspected.legacyInstanceId);
+      }
+    }
+    return initial;
+  });
+  // The thread's backend opens expanded, so its models show without a click.
+  const [expandedSubProviderKeys, setExpandedSubProviderKeys] = useState(() => {
+    const initial = new Set<string>(
+      activeModel?.subProvider
+        ? [modelPickerSubProviderSectionKey(props.activeInstanceId, activeModel.subProvider)]
+        : [],
+    );
+    if (props.inline) {
+      const inspected = resolveModelExpansion(props.inspectedModelKey);
+      if (inspected?.subProviderKey) {
+        initial.add(inspected.subProviderKey);
+      }
+    }
+    return initial;
+  });
   const [prevFocusSeq, setPrevFocusSeq] = useState(props.focusInstanceSignal?.seq ?? 0);
   if (props.focusInstanceSignal && props.focusInstanceSignal.seq !== prevFocusSeq) {
     setPrevFocusSeq(props.focusInstanceSignal.seq);
     setSearchQuery("");
     setSelectedInstanceId(props.focusInstanceSignal.instanceId);
+    const inspected = resolveModelExpansion(props.inspectedModelKey);
+    if (inspected?.legacyInstanceId && !expandedLegacyInstances.has(inspected.legacyInstanceId)) {
+      const next = new Set(expandedLegacyInstances);
+      next.add(inspected.legacyInstanceId);
+      setExpandedLegacyInstances(next);
+    }
+    if (inspected?.subProviderKey && !expandedSubProviderKeys.has(inspected.subProviderKey)) {
+      const next = new Set(expandedSubProviderKeys);
+      next.add(inspected.subProviderKey);
+      setExpandedSubProviderKeys(next);
+    }
   }
   const { scanning: workspaceModelsScanning } = useProviderWorkspaceSnapshotRefresh({
     environmentId: props.environmentId,
     gitCwd: props.workspaceCwd ?? null,
     instanceId: selectedInstanceId === "favorites" ? undefined : selectedInstanceId,
   });
-  const favoritesSet = new Set(favorites.map((fav) => providerModelKey(fav.provider, fav.model)));
-  const [expandedLegacyInstances, setExpandedLegacyInstances] = useState(
-    () =>
-      new Set<ProviderInstanceId>(
-        activeModel?.isLegacy &&
-          !favoritesSet.has(providerModelKey(props.activeInstanceId, activeModelSlug))
-          ? [props.activeInstanceId]
-          : [],
-      ),
-  );
-  // The thread's backend opens expanded, so its models show without a click.
-  const [expandedSubProviderKeys, setExpandedSubProviderKeys] = useState(
-    () =>
-      new Set<string>(
-        activeModel?.subProvider
-          ? [modelPickerSubProviderSectionKey(props.activeInstanceId, activeModel.subProvider)]
-          : [],
-      ),
-  );
   const serverKeybindings = useAtomValue(primaryServerKeybindingsAtom);
   const keybindings = providedKeybindings ?? serverKeybindings;
   const [searchHeight, setSearchHeight] = useState(0);
@@ -911,11 +950,27 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
       ),
     ))();
 
-  const modelJumpLabelByKey = modelJumpLabelsByKey(
-    modelJumpModelKeys,
-    keybindings,
-    props.terminalOpen,
-  );
+  const focusSignalSeq = props.focusInstanceSignal?.seq ?? 0;
+  const scheduleScrollInspectedIntoView = useEffectEvent((_seq: number) => {
+    if (!props.inspectedModelKey) return null;
+    const index = filteredItemKeys.indexOf(props.inspectedModelKey);
+    if (index < 0) return null;
+    return view.requestAnimationFrame(() => {
+      void modelListRef.current?.scrollIndexIntoView?.({ index, animated: false });
+    });
+  });
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- scrolls the virtualized model list to keep the inspected row visible when opening Run or clicking a model chip
+  useEffect(() => {
+    if (!props.inline) return;
+    const frameId = scheduleScrollInspectedIntoView(focusSignalSeq);
+    return () => {
+      if (frameId !== null) view.cancelAnimationFrame(frameId);
+    };
+  }, [props.inline, focusSignalSeq, view]);
+
+  const modelJumpLabelByKey = props.inline
+    ? EMPTY_MODEL_JUMP_LABELS
+    : modelJumpLabelsByKey(modelJumpModelKeys, keybindings, props.terminalOpen);
   const badgedInstanceIds = new Set(
     instanceEntries
       .filter((entry) => shouldShowInstanceBadge(entry, instanceEntries))
@@ -942,8 +997,19 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
   };
 
   const onWindowKeyDown = (event: globalThis.KeyboardEvent) => {
-    if (props.inline && !pickerContentRef.current?.contains(event.target as Node)) {
-      return;
+    if (props.inline) {
+      const target = event.target;
+      const inScope =
+        target instanceof Node &&
+        (pickerContentRef.current?.contains(target) ||
+          Boolean(
+            (target instanceof Element ? target : target.parentElement)?.closest(
+              '[data-sakuban="run-panel"]',
+            ),
+          ));
+      if (!inScope) {
+        return;
+      }
     }
     if (
       event.defaultPrevented ||
@@ -975,6 +1041,9 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
         next === "favorites" ? gt`Favorites` : (entryByInstanceId.get(next)?.displayName ?? next),
         "model-picker",
       );
+      return;
+    }
+    if (props.inline) {
       return;
     }
     const jumpIndex = modelPickerJumpIndexFromCommand(command ?? "");

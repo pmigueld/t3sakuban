@@ -23,6 +23,8 @@ export function SakubanHistoryPanel({
   section,
   gitBranch,
   dirtySpecFiles,
+  draftMessage,
+  onDraftMessageChange,
   onCheckpoint,
   onClose,
 }: {
@@ -31,11 +33,12 @@ export function SakubanHistoryPanel({
   readonly section: Section | null;
   readonly gitBranch: string | null;
   readonly dirtySpecFiles: ReadonlyArray<string>;
+  readonly draftMessage: string;
+  readonly onDraftMessageChange: (next: string) => void;
   readonly onCheckpoint: (message: string) => Promise<boolean>;
   readonly onClose: () => void;
 }) {
   const gt = useGT();
-  const [message, setMessage] = useState("");
   const [committing, setCommitting] = useState(false);
   const canCheckpoint = useAtomValue(sakubanEnvironment.checkpoint.permissionAtom(environmentId));
 
@@ -53,13 +56,13 @@ export function SakubanHistoryPanel({
     .filter((commit) => commit !== null);
 
   const handleCommit = async () => {
-    const trimmed = message.trim();
+    const trimmed = draftMessage.trim();
     if (!canCheckpoint || !trimmed || committing) return;
     setCommitting(true);
     const ok = await onCheckpoint(trimmed);
     setCommitting(false);
     if (ok) {
-      setMessage("");
+      onDraftMessageChange("");
       historyQuery.refresh();
     }
   };
@@ -118,14 +121,14 @@ export function SakubanHistoryPanel({
                 <Input
                   size="sm"
                   placeholder={gt`Checkpoint commit message…`}
-                  value={message}
-                  onChange={(event) => setMessage(event.target.value)}
+                  value={draftMessage}
+                  onChange={(event) => onDraftMessageChange(event.target.value)}
                   disabled={committing}
                 />
                 <Button
                   type="submit"
                   size="sm"
-                  disabled={committing || message.trim().length === 0}
+                  disabled={committing || draftMessage.trim().length === 0}
                 >
                   {committing ? <T>Committing…</T> : <T>Commit</T>}
                 </Button>
@@ -466,7 +469,7 @@ export function SakubanSpecChangePanel({
         ) : null}
       </div>
 
-      <div className="flex shrink-0 items-center gap-2 border-t border-border/60 px-4 py-3">
+      <div className="flex shrink-0 flex-wrap items-center gap-2 border-t border-border/60 px-4 py-3">
         <Button
           size="sm"
           variant="outline"

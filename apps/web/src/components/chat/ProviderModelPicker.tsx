@@ -102,10 +102,6 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
   model: string;
   selectedModels?: ReadonlyArray<{ instanceId: ProviderInstanceId; model: string }>;
   onToggleModel?: (instanceId: ProviderInstanceId, model: string) => void;
-  onInspectModel?: (instanceId: ProviderInstanceId, model: string) => void;
-  inspectedModelKey?: string | null | undefined;
-  modelEffortLabels?: ReadonlyMap<string, string> | undefined;
-  multiSelect?: boolean;
   lockedProvider: ProviderDriverKind | null;
   lockedContinuationGroupKey?: string | null;
   instanceEntries: ReadonlyArray<ProviderInstanceEntry>;
@@ -120,7 +116,6 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
   terminalOpen?: boolean;
   open?: boolean;
   popupAlign?: "start" | "end";
-  popupSide?: "top" | "bottom";
   triggerClassName?: string;
   triggerLabel?: string;
   /** The setting this model is for; screen readers hear it before the model. */
@@ -245,7 +240,7 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
     if (props.disabled) return;
     props.onInstanceModelChange(instanceId, model);
     if (!docked) {
-      if (!props.multiSelect) setIsMenuOpen(false);
+      setIsMenuOpen(false);
       return;
     }
     // The column renders the new model's levels on commit.
@@ -331,14 +326,6 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
             },
           }
         : {})}
-      {...(props.onInspectModel ? { onInspectModel: props.onInspectModel } : {})}
-      {...(props.inspectedModelKey !== undefined
-        ? { inspectedModelKey: props.inspectedModelKey }
-        : {})}
-      {...(props.modelEffortLabels !== undefined
-        ? { modelEffortLabels: props.modelEffortLabels }
-        : {})}
-      {...(props.multiSelect ? { multiSelect: true } : {})}
       lockedProvider={props.lockedProvider}
       lockedContinuationGroupKey={props.lockedContinuationGroupKey ?? null}
       instanceEntries={props.instanceEntries}
@@ -497,7 +484,7 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
       </PopoverTrigger>
       <PopoverPopup
         {...(props.isComposerOwned ? composerFloatingLayerProps : {})}
-        aria-label={props.multiSelect ? gt`Choose models` : gt`Choose model`}
+        aria-label={gt`Choose model`}
         ref={(popup) => {
           popupRef.current = popup;
           const unlock = lockBackgroundScroll(popup);
@@ -512,12 +499,7 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
         // so a short window gets its full height (Floating UI sizes to the viewport) instead of a sliver.
         {...(docked
           ? { side: "top" as const, collisionAvoidance: { side: "shift", align: "shift" } as const }
-          : props.popupSide !== undefined
-            ? {
-                side: props.popupSide,
-                collisionAvoidance: { side: "shift", align: "shift" } as const,
-              }
-            : {})}
+          : {})}
         className="before:hidden"
         padding="none"
         touchBackdrop

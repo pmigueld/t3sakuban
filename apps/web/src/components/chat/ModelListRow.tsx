@@ -93,7 +93,7 @@ export const ModelListRow = memo(function ModelListRow(props: {
         indicatorBackground="var(--popover)"
       />
       <div className="min-w-0 flex-1 text-left">
-        <div className="flex min-w-0 items-center gap-2">
+        <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
           <div
             className="line-clamp-2 min-w-0 text-sm font-normal leading-snug wrap-break-word"
             // Names the row in full on hover only when it is cut off.
