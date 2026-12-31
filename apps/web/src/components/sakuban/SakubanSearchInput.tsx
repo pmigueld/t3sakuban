@@ -3,8 +3,8 @@ import type { Section, SpecWorkspace } from "@t3tools/shared/sakuban";
 import { Plural, T, useGT, useMessages, Var } from "gt-react";
 import { CornerDownLeftIcon, SearchIcon, XIcon } from "lucide-react";
 import { useEffect, useId, useRef, useState } from "react";
-import { createPortal } from "react-dom";
 
+import { CommandDialog, CommandDialogPopup } from "~/components/ui/command";
 import { Kbd } from "~/components/ui/kbd";
 import { cn, isMacPlatform } from "~/lib/utils";
 import { isEditableTarget } from "./sakubanKeys";
@@ -58,18 +58,14 @@ export function SakubanSearchInput({
     return () => window.removeEventListener("keydown", handleKeyDown);
   }, []);
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- focuses the modal search input when the dialog opens
-  useEffect(() => {
-    if (!open) return;
-    inputRef.current?.focus();
-    inputRef.current?.select();
-  }, [open]);
-
   const chaptersByKey = new Map(
     (workspace?.chapters ?? []).map((chapter) => [chapter.key, chapter]),
   );
 
-  const matches = workspace ? rankSearchSections(workspace, query, 50) : [];
+  const allMatches = workspace
+    ? rankSearchSections(workspace, query, workspace.sections.length)
+    : [];
+  const matches = allMatches.slice(0, 50);
   const clampedIndex = matches.length === 0 ? 0 : Math.min(activeIndex, matches.length - 1);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- keeps the keyboard-highlighted listbox option scrolled into view
@@ -92,180 +88,6 @@ export function SakubanSearchInput({
     closeModal();
   };
 
-  const modal =
-    open && workspace
-      ? createPortal(
-          <div
-            role="dialog"
-            aria-modal="true"
-            aria-label={gt`Find section`}
-            onKeyDown={(event) => {
-              if (event.key === "Escape" && !event.nativeEvent.isComposing) {
-                event.preventDefault();
-                event.stopPropagation();
-                closeModal();
-              }
-            }}
-            onClick={(event) => {
-              if (event.target === event.currentTarget) closeModal();
-            }}
-            className="fixed inset-0 z-50 flex items-start justify-center bg-background/60 px-4 pt-20 backdrop-blur-xs"
-          >
-            <div className="flex w-full max-w-lg flex-col overflow-hidden rounded-xl border border-border bg-popover shadow-lg">
-              <div className="flex items-center gap-2 border-b border-border/70 px-3 py-2.5">
-                <SearchIcon className="size-4 shrink-0 text-muted-foreground" />
-                <input
-                  ref={inputRef}
-                  type="text"
-                  role="combobox"
-                  aria-expanded={true}
-                  aria-autocomplete="list"
-                  aria-controls={listboxId}
-                  aria-activedescendant={
-                    matches.length > 0 ? `${listboxId}-opt-${clampedIndex}` : undefined
-                  }
-                  aria-label={gt`Search sections`}
-                  placeholder={gt`Search sections…`}
-                  value={query}
-                  onChange={(event) => {
-                    setQuery(event.target.value);
-                    setActiveIndex(0);
-                  }}
-                  onKeyDown={(event) => {
-                    if (event.nativeEvent.isComposing) return;
-                    if (event.key === "ArrowDown") {
-                      event.preventDefault();
-                      if (matches.length > 0) {
-                        setActiveIndex((prev) => (prev + 1) % matches.length);
-                      }
-                    } else if (event.key === "ArrowUp") {
-                      event.preventDefault();
-                      if (matches.length > 0) {
-                        setActiveIndex((prev) => (prev - 1 + matches.length) % matches.length);
-                      }
-                    } else if (event.key === "Enter") {
-                      event.preventDefault();
-                      const target = matches[clampedIndex];
-                      if (target) handleSelect(target.ref);
-                    } else if (event.key === "Escape") {
-                      event.preventDefault();
-                      closeModal();
-                    }
-                  }}
-                  className="min-w-0 flex-1 bg-transparent text-sm text-foreground outline-none placeholder:text-muted-foreground"
-                />
-                {query.length > 0 ? (
-                  <button
-                    type="button"
-                    aria-label={gt`Clear search`}
-                    onClick={() => {
-                      setQuery("");
-                      setActiveIndex(0);
-                      inputRef.current?.focus();
-                    }}
-                    className="inline-flex size-5 shrink-0 items-center justify-center rounded text-muted-foreground hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
-                  >
-                    <XIcon className="size-3.5" />
-                  </button>
-                ) : null}
-                <Kbd aria-hidden className="shrink-0">
-                  Esc
-                </Kbd>
-              </div>
-
-              <div id={listboxId} role="listbox" className="max-h-80 overflow-y-auto p-1.5">
-                {matches.length === 0 ? (
-                  <div className="px-3 py-6 text-center text-xs text-muted-foreground">
-                    <T>No matching sections.</T>
-                  </div>
-                ) : (
-                  matches.map((section, index) => {
-                    const chapter = chaptersByKey.get(section.chapterKey);
-                    const isHighlighted = index === clampedIndex;
-                    const isCurrent = section.ref === selectedRef;
-                    const snippet = findBodySnippet(section, query);
-
-                    return (
-                      <button
-                        key={section.ref}
-                        ref={(node) => {
-                          optionRefs.current[index] = node;
-                        }}
-                        id={`${listboxId}-opt-${index}`}
-                        type="button"
-                        role="option"
-                        aria-selected={isHighlighted}
-                        onMouseEnter={() => setActiveIndex(index)}
-                        onClick={() => handleSelect(section.ref)}
-                        className={cn(
-                          "flex w-full items-center justify-between gap-3 rounded-lg px-2.5 py-2 text-start outline-none transition-colors focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
-                          isHighlighted ? "bg-accent text-accent-foreground" : "text-foreground",
-                        )}
-                      >
-                        <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-                          <span className="truncate text-sm font-medium">{section.title}</span>
-                          {chapter ? (
-                            <span
-                              dir="ltr"
-                              className="truncate font-mono text-2xs text-muted-foreground"
-                            >
-                              {chapter.path} · {section.ref}
-                            </span>
-                          ) : null}
-                          {snippet ? (
-                            <span className="truncate text-2xs text-muted-foreground/90">
-                              {snippet}
-                            </span>
-                          ) : null}
-                        </div>
-
-                        <div className="flex shrink-0 items-center gap-2">
-                          {section.status ? (
-                            <span className="flex items-center gap-1.5 text-2xs text-muted-foreground">
-                              <SectionStatusDot status={section.status} />
-                              <span>{m(SECTION_STATUS_LABELS[section.status])}</span>
-                            </span>
-                          ) : null}
-                          {isCurrent ? (
-                            <span className="rounded bg-muted px-1.5 py-0.5 text-2xs text-muted-foreground">
-                              <T>Current</T>
-                            </span>
-                          ) : null}
-                          {isHighlighted ? (
-                            <CornerDownLeftIcon className="size-3.5 text-muted-foreground" />
-                          ) : null}
-                        </div>
-                      </button>
-                    );
-                  })
-                )}
-              </div>
-
-              <div className="flex items-center justify-between border-t border-border/70 bg-muted/30 px-3 py-1.5 text-2xs text-muted-foreground">
-                <span>
-                  <T>
-                    <Plural
-                      n={matches.length}
-                      one={
-                        <>
-                          <Var>{matches.length}</Var> section
-                        </>
-                      }
-                    >
-                      <Var>{matches.length}</Var> sections
-                    </Plural>
-                  </T>
-                </span>
-                <span>
-                  <T>↑↓ navigate · Enter jump · Esc close</T>
-                </span>
-              </div>
-            </div>
-          </div>,
-          document.body,
-        )
-      : null;
-
   return (
     <>
       <button
@@ -284,7 +106,176 @@ export function SakubanSearchInput({
           {shortcutHint}
         </Kbd>
       </button>
-      {modal}
+
+      {workspace ? (
+        <CommandDialog
+          open={open}
+          onOpenChange={(nextOpen) => {
+            if (!nextOpen) closeModal();
+            else setOpen(true);
+          }}
+        >
+          <CommandDialogPopup aria-label={gt`Find section`} className="max-w-lg">
+            <div className="flex items-center gap-2 border-b border-border/70 px-3 py-2.5">
+              <SearchIcon className="size-4 shrink-0 text-muted-foreground" />
+              <input
+                ref={inputRef}
+                type="text"
+                role="combobox"
+                aria-expanded={true}
+                aria-autocomplete="list"
+                aria-controls={listboxId}
+                aria-activedescendant={
+                  matches.length > 0 ? `${listboxId}-opt-${clampedIndex}` : undefined
+                }
+                aria-label={gt`Search sections`}
+                placeholder={gt`Search sections…`}
+                value={query}
+                onChange={(event) => {
+                  setQuery(event.target.value);
+                  setActiveIndex(0);
+                }}
+                onKeyDown={(event) => {
+                  if (event.nativeEvent.isComposing) return;
+                  if (event.key === "ArrowDown") {
+                    event.preventDefault();
+                    if (matches.length > 0) {
+                      setActiveIndex((prev) => (prev + 1) % matches.length);
+                    }
+                  } else if (event.key === "ArrowUp") {
+                    event.preventDefault();
+                    if (matches.length > 0) {
+                      setActiveIndex((prev) => (prev - 1 + matches.length) % matches.length);
+                    }
+                  } else if (event.key === "Enter") {
+                    event.preventDefault();
+                    const target = matches[clampedIndex];
+                    if (target) handleSelect(target.ref);
+                  }
+                }}
+                className="min-w-0 flex-1 bg-transparent text-sm text-foreground outline-none placeholder:text-muted-foreground"
+              />
+              {query.length > 0 ? (
+                <button
+                  type="button"
+                  aria-label={gt`Clear search`}
+                  onClick={() => {
+                    setQuery("");
+                    setActiveIndex(0);
+                    inputRef.current?.focus();
+                  }}
+                  className="inline-flex size-5 shrink-0 items-center justify-center rounded text-muted-foreground hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+                >
+                  <XIcon className="size-3.5" />
+                </button>
+              ) : null}
+              <Kbd aria-hidden className="shrink-0">
+                Esc
+              </Kbd>
+            </div>
+
+            <div
+              id={listboxId}
+              role="listbox"
+              aria-label={gt`Matching sections`}
+              className="max-h-80 overflow-y-auto p-1.5"
+            >
+              {matches.length === 0 ? (
+                <div className="px-3 py-6 text-center text-xs text-muted-foreground">
+                  <T>No matching sections.</T>
+                </div>
+              ) : (
+                matches.map((section, index) => {
+                  const chapter = chaptersByKey.get(section.chapterKey);
+                  const isHighlighted = index === clampedIndex;
+                  const isCurrent = section.ref === selectedRef;
+                  const snippet = findBodySnippet(section, query);
+
+                  return (
+                    <button
+                      key={section.ref}
+                      ref={(node) => {
+                        optionRefs.current[index] = node;
+                      }}
+                      id={`${listboxId}-opt-${index}`}
+                      type="button"
+                      tabIndex={-1}
+                      role="option"
+                      aria-selected={isHighlighted}
+                      onMouseEnter={() => setActiveIndex(index)}
+                      onClick={() => handleSelect(section.ref)}
+                      className={cn(
+                        "flex w-full items-center justify-between gap-3 rounded-lg px-2.5 py-2 text-start outline-none transition-colors focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+                        isHighlighted ? "bg-accent text-accent-foreground" : "text-foreground",
+                      )}
+                    >
+                      <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+                        <span className="truncate text-sm font-medium">{section.title}</span>
+                        {chapter ? (
+                          <span
+                            dir="ltr"
+                            className="truncate font-mono text-2xs text-muted-foreground"
+                          >
+                            {chapter.path} · {section.ref}
+                          </span>
+                        ) : null}
+                        {snippet ? (
+                          <span className="truncate text-2xs text-muted-foreground/90">
+                            {snippet}
+                          </span>
+                        ) : null}
+                      </div>
+
+                      <div className="flex shrink-0 items-center gap-2">
+                        {section.status ? (
+                          <span className="flex items-center gap-1.5 text-2xs text-muted-foreground">
+                            <SectionStatusDot status={section.status} />
+                            <span>{m(SECTION_STATUS_LABELS[section.status])}</span>
+                          </span>
+                        ) : null}
+                        {isCurrent ? (
+                          <span className="rounded bg-muted px-1.5 py-0.5 text-2xs text-muted-foreground">
+                            <T>Current</T>
+                          </span>
+                        ) : null}
+                        {isHighlighted ? (
+                          <CornerDownLeftIcon className="size-3.5 text-muted-foreground" />
+                        ) : null}
+                      </div>
+                    </button>
+                  );
+                })
+              )}
+            </div>
+
+            <div className="flex items-center justify-between border-t border-border/70 bg-muted/30 px-3 py-1.5 text-2xs text-muted-foreground">
+              <span>
+                {allMatches.length > matches.length ? (
+                  <T>
+                    Showing <Var>{matches.length}</Var> of <Var>{allMatches.length}</Var> sections
+                  </T>
+                ) : (
+                  <T>
+                    <Plural
+                      n={matches.length}
+                      one={
+                        <>
+                          <Var>{matches.length}</Var> section
+                        </>
+                      }
+                    >
+                      <Var>{matches.length}</Var> sections
+                    </Plural>
+                  </T>
+                )}
+              </span>
+              <span>
+                <T>↑↓ navigate · Enter jump · Esc close</T>
+              </span>
+            </div>
+          </CommandDialogPopup>
+        </CommandDialog>
+      ) : null}
     </>
   );
 }

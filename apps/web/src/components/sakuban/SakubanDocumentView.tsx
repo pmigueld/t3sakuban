@@ -11,6 +11,7 @@ import "./sakubanCanvas.css";
 export interface SakubanDocumentViewProps {
   readonly workspace: SpecWorkspace;
   readonly selectedRef: string | null;
+  readonly selectedChapterKey?: string | null | undefined;
   readonly editingRef: string | null;
   readonly editorKeyPrefix?: string | undefined;
   readonly saving?: boolean;
@@ -39,6 +40,7 @@ function headingClass(level: number): string {
 export function SakubanDocumentView({
   workspace,
   selectedRef,
+  selectedChapterKey = null,
   editingRef,
   editorKeyPrefix,
   saving = false,
@@ -54,24 +56,42 @@ export function SakubanDocumentView({
   const revealRef = selected?.ref ?? null;
   const rootRef = useRef<HTMLDivElement | null>(null);
   const sectionRefs = useRef<Map<string, HTMLElement>>(new Map());
+  const chapterRefs = useRef<Map<string, HTMLElement>>(new Map());
+  const hasRevealedRef = useRef(false);
+  const lastEditedRef = useRef<string | null>(null);
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- scrolls the DOM to the section selected via search or wikilink
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- scrolls the DOM to the section or chapter selected via search, outline, or wikilink
   useEffect(() => {
-    if (revealRef === null) return;
+    const target = selectedChapterKey
+      ? chapterRefs.current.get(selectedChapterKey)
+      : revealRef
+        ? sectionRefs.current.get(revealRef)
+        : null;
+    if (!target) return;
+    const isFirstReveal = !hasRevealedRef.current;
+    hasRevealedRef.current = true;
     const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-    sectionRefs.current.get(revealRef)?.scrollIntoView({
-      block: "nearest",
-      behavior: reduceMotion ? "auto" : "smooth",
+    target.scrollIntoView({
+      block: "start",
+      behavior: isFirstReveal || reduceMotion ? "auto" : "smooth",
     });
-    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- a new revealKey scrolls the same section back into view
-  }, [sectionRefs, revealRef, revealKey]);
+    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- a new revealKey scrolls the same target back into view
+  }, [sectionRefs, chapterRefs, revealRef, selectedChapterKey, revealKey]);
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- returns keyboard focus to the document view when closing the inline editor
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- returns keyboard focus to the edited section or revealed section when closing the editor or search modal
   useEffect(() => {
-    if (editingRef === null) {
-      focusIfNothingFocused(rootRef.current);
+    if (editingRef !== null) {
+      lastEditedRef.current = editingRef;
+      return;
     }
-  }, [editingRef]);
+    const target =
+      (lastEditedRef.current ? sectionRefs.current.get(lastEditedRef.current) : null) ??
+      (revealRef ? sectionRefs.current.get(revealRef) : null) ??
+      rootRef.current;
+    lastEditedRef.current = null;
+    focusIfNothingFocused(target);
+    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- revealKey re-runs focus restoration after modal close
+  }, [editingRef, revealRef, revealKey]);
 
   return (
     <div
@@ -82,7 +102,17 @@ export function SakubanDocumentView({
     >
       <div className="mx-auto flex max-w-3xl flex-col gap-10 rounded-xl border border-border/60 bg-card px-6 py-8 shadow-xs sm:px-10 sm:py-10">
         {workspace.chapters.map((chapter) => (
-          <section key={chapter.key} className="flex flex-col gap-5">
+          <section
+            key={chapter.key}
+            ref={(node) => {
+              if (node) {
+                chapterRefs.current.set(chapter.key, node);
+              } else {
+                chapterRefs.current.delete(chapter.key);
+              }
+            }}
+            className="flex scroll-mt-6 flex-col gap-5"
+          >
             <div className="flex items-center gap-3 border-b border-border/70 pb-2">
               <span dir="ltr" className="font-mono text-xs font-medium text-muted-foreground">
                 {chapter.path}

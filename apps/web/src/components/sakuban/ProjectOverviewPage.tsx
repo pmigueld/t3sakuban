@@ -9,6 +9,7 @@ import { selectProjectGroupingSettings } from "@t3tools/client-runtime/state/pro
 import type { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   getChildren,
+  getSection,
   resolveStoredRef,
   type RunScope,
   type Section,
@@ -19,8 +20,8 @@ import {
   ArrowLeftIcon,
   Columns3Icon,
   FileTextIcon,
+  FolderTreeIcon,
   GitBranchIcon,
-  PanelLeftIcon,
   PlusIcon,
   Redo2Icon,
   SettingsIcon,
@@ -158,6 +159,10 @@ export function ProjectOverviewPage() {
     readonly urlRef: string | null;
     readonly ref: string;
   } | null>(null);
+  const [selectedChapterState, setSelectedChapterState] = useState<{
+    readonly scopeKey: string;
+    readonly chapterKey: string;
+  } | null>(null);
   const [editingState, setEditingState] = useState<{
     readonly scopeKey: string;
     readonly ref: string;
@@ -168,6 +173,7 @@ export function ProjectOverviewPage() {
   } | null>(null);
   const [scope, setScope] = useState<RunScope>("slice");
   const [revealKey, setRevealKey] = useState(0);
+  const [treeSyncId, setTreeSyncId] = useState(0);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [proposalsThreadId, setProposalsThreadId] = useState<ThreadId | null>(null);
   const [compareThreadIds, setCompareThreadIds] = useState<ReadonlyArray<ThreadId> | null>(null);
@@ -190,6 +196,8 @@ export function ProjectOverviewPage() {
     }
   };
 
+  const selectedChapterKey =
+    selectedChapterState?.scopeKey === scopeKey ? selectedChapterState.chapterKey : null;
   const editingRef = editingState?.scopeKey === scopeKey ? editingState.ref : null;
   const launchRef = launchState?.scopeKey === scopeKey ? launchState.ref : null;
   const setEditingRef = (ref: string | null) =>
@@ -208,6 +216,8 @@ export function ProjectOverviewPage() {
 
   const editorDirtyRef = useRef(false);
   const editSessionRef = useRef(0);
+  const editingBaseHashRef = useRef<string | null>(null);
+  const discardDialogOpenRef = useRef(false);
   const isOnBoardRef = useRef(activeView === "board");
 
   useBlocker({
@@ -219,6 +229,7 @@ export function ProjectOverviewPage() {
       ) ?? Promise.resolve(false));
       if (discard) {
         editSessionRef.current += 1;
+        editingBaseHashRef.current = null;
         editorDirtyRef.current = false;
         setIsEditorDirty(false);
         setEditingRef(null);
@@ -312,8 +323,11 @@ export function ProjectOverviewPage() {
       action();
       return;
     }
+    if (discardDialogOpenRef.current) return;
+    discardDialogOpenRef.current = true;
     setPendingDiscardAction(() => () => {
       editSessionRef.current += 1;
+      editingBaseHashRef.current = null;
       editorDirtyRef.current = false;
       setIsEditorDirty(false);
       setEditingRef(null);
@@ -330,15 +344,22 @@ export function ProjectOverviewPage() {
     if (!canWrite || editingRef === nextRef) return;
     guardDirty(() => {
       editSessionRef.current += 1;
+      const section = workspace ? getSection(workspace, nextRef) : null;
+      const chapter =
+        section && workspace ? workspace.chapters.find((c) => c.key === section.chapterKey) : null;
+      editingBaseHashRef.current = chapter?.hash ?? null;
       editorDirtyRef.current = false;
       setIsEditorDirty(false);
       setLaunchRef(null);
+      setSelectedChapterState(null);
+      setLocalSelection({ scopeKey, urlRef, ref: nextRef });
       setEditingRef(nextRef);
     });
   });
 
   const handleCancelEdit = () => {
     editSessionRef.current += 1;
+    editingBaseHashRef.current = null;
     editorDirtyRef.current = false;
     setIsEditorDirty(false);
     setEditingRef(null);
@@ -346,8 +367,9 @@ export function ProjectOverviewPage() {
 
   const handleSaveSection = async (ref: string, title: string, body: string) => {
     const session = editSessionRef.current;
-    const savedRef = await controller.saveSection(ref, title, body);
+    const savedRef = await controller.saveSection(ref, title, body, editingBaseHashRef.current);
     if (savedRef && editSessionRef.current === session && isOnBoardRef.current) {
+      editingBaseHashRef.current = null;
       editorDirtyRef.current = false;
       setIsEditorDirty(false);
       setEditingRef(null);
@@ -374,23 +396,62 @@ export function ProjectOverviewPage() {
     });
   };
 
-  const handleSelectSection = useStableCallback((ref: string) => {
+  const applySelectSection = (ref: string) => {
     if (launchRef !== null && launchRef !== ref) {
       setLaunchRef(null);
     }
+    setSelectedChapterState(null);
     setLocalSelection({ scopeKey, urlRef, ref });
+  };
+
+  const handleSelectSection = useStableCallback((ref: string) => {
+    if (editingRef !== null && editingRef !== ref) {
+      if (editorDirtyRef.current) {
+        guardDirty(() => {
+          applySelectSection(ref);
+        });
+        return;
+      }
+      editSessionRef.current += 1;
+      editingBaseHashRef.current = null;
+      setEditingRef(null);
+    }
+    applySelectSection(ref);
   });
 
   const handleSearchSelectSection = (ref: string) => {
     const selectAndReveal = () => {
-      handleSelectSection(ref);
+      applySelectSection(ref);
       setRevealKey((prev) => prev + 1);
     };
     if (editingRef !== null && editingRef !== ref) {
-      guardDirty(selectAndReveal);
-    } else {
-      selectAndReveal();
+      if (editorDirtyRef.current) {
+        guardDirty(selectAndReveal);
+        return;
+      }
+      editSessionRef.current += 1;
+      editingBaseHashRef.current = null;
+      setEditingRef(null);
     }
+    selectAndReveal();
+  };
+
+  const handleSelectChapter = (chapterKey: string) => {
+    const selectChapter = () => {
+      setLaunchRef(null);
+      setSelectedChapterState({ scopeKey, chapterKey });
+      setRevealKey((prev) => prev + 1);
+    };
+    if (editingRef !== null) {
+      if (editorDirtyRef.current) {
+        guardDirty(selectChapter);
+        return;
+      }
+      editSessionRef.current += 1;
+      editingBaseHashRef.current = null;
+      setEditingRef(null);
+    }
+    selectChapter();
   };
 
   const handleOpenBoard = (sectionRef?: string) => {
@@ -700,7 +761,7 @@ export function ProjectOverviewPage() {
                       }
                       label={showSpecBrowser ? gt`Hide spec files` : gt`Show spec files`}
                     >
-                      <PanelLeftIcon />
+                      <FolderTreeIcon />
                     </SharedTooltipTrigger>
                     <div className="inline-flex items-center rounded-md border border-border/70 bg-muted/40 p-0.5 text-xs">
                       <button
@@ -820,10 +881,14 @@ export function ProjectOverviewPage() {
                     specDir={controller.specDir ?? "spec"}
                     workspace={workspace}
                     selectedRef={effectiveSelectedRef}
+                    selectedChapterKey={selectedChapterKey}
+                    showRunCounts={boardMode === "columns"}
+                    syncRevealId={treeSyncId}
                     threadsBySection={threadsBySection}
                     specMutationId={controller.files.map((f) => `${f.path}:${f.hash}`).join("|")}
                     onSelectSection={handleSearchSelectSection}
-                    onRefresh={controller.refresh}
+                    onSelectChapter={handleSelectChapter}
+                    onRefresh={() => guardDirty(controller.refresh)}
                   />
                 ) : null}
                 <div className="min-w-0 flex-1 overflow-hidden">
@@ -831,6 +896,7 @@ export function ProjectOverviewPage() {
                     <SakubanDocumentView
                       workspace={workspace}
                       selectedRef={effectiveSelectedRef}
+                      selectedChapterKey={selectedChapterKey}
                       editingRef={editingRef}
                       editorKeyPrefix={scopeKey}
                       saving={controller.saving}
@@ -959,7 +1025,11 @@ export function ProjectOverviewPage() {
       <AlertDialog
         open={pendingDiscardAction !== null}
         onOpenChange={(open) => {
-          if (!open) setPendingDiscardAction(null);
+          if (!open) {
+            discardDialogOpenRef.current = false;
+            setPendingDiscardAction(null);
+            setTreeSyncId((n) => n + 1);
+          }
         }}
       >
         <AlertDialogPopup>
@@ -979,6 +1049,7 @@ export function ProjectOverviewPage() {
               variant="destructive"
               onClick={() => {
                 const action = pendingDiscardAction;
+                discardDialogOpenRef.current = false;
                 setPendingDiscardAction(null);
                 action?.();
               }}

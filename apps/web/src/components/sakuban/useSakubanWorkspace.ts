@@ -62,7 +62,12 @@ export interface SakubanWorkspaceController {
   readonly canUndo: boolean;
   readonly canRedo: boolean;
   readonly refresh: () => void;
-  readonly saveSection: (ref: string, title: string, body: string) => Promise<string | null>;
+  readonly saveSection: (
+    ref: string,
+    title: string,
+    body: string,
+    expectedBaseHash?: string | null,
+  ) => Promise<string | null>;
   readonly setStatus: (ref: string, status: SectionStatus | null) => Promise<boolean>;
   readonly addSiblingSection: (ref: string, position: "above" | "below") => Promise<string | null>;
   readonly addChildSection: (ref: string) => Promise<string | null>;
@@ -264,7 +269,12 @@ export function useSakubanWorkspace(input: UseSakubanWorkspaceInput): SakubanWor
     return { chapter, section };
   };
 
-  const saveSection = async (ref: string, title: string, body: string): Promise<string | null> => {
+  const saveSection = async (
+    ref: string,
+    title: string,
+    body: string,
+    expectedBaseHash?: string | null,
+  ): Promise<string | null> => {
     const found = findChapterAndSection(ref);
     if (!found) return null;
     const { chapter, section } = found;
@@ -278,7 +288,7 @@ export function useSakubanWorkspace(input: UseSakubanWorkspaceInput): SakubanWor
     const written = await commitWrite({
       path: chapter.path,
       content: nextContent,
-      baseHash: chapter.hash,
+      baseHash: expectedBaseHash ?? chapter.hash,
       beforeContent: chapter.content,
       selectedRefBefore: section.ref,
       selectedRefAfter: nextRef,
