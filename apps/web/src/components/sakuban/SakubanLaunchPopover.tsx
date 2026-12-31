@@ -11,10 +11,12 @@ import {
 import { useNavigate } from "@tanstack/react-router";
 import { Plural, T, Var, useGT } from "gt-react";
 import { ChevronDownIcon, PlayIcon, SquarePenIcon, XIcon } from "lucide-react";
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 
+import { ComposerEffortColumn } from "~/components/chat/ComposerModelEffort";
 import { ProviderInstanceIcon } from "~/components/chat/ProviderInstanceIcon";
 import { ProviderModelPicker } from "~/components/chat/ProviderModelPicker";
+import type { TraitsSelectionInput } from "~/components/chat/TraitsPicker";
 import { Button } from "~/components/ui/button";
 import { SharedTooltipTrigger } from "~/components/ui/shared-tooltip";
 import { Toggle, ToggleGroup } from "~/components/ui/toggle-group";
@@ -64,12 +66,16 @@ export function SakubanLaunchPopover({
     instanceEntries,
     modelOptionsByInstance,
     selected,
+    inspected,
     activeInstanceId,
     activeModel,
+    setInspectedKey,
+    setModelOptions,
     toggleModel,
     removeModel,
     clearModels,
   } = useSakubanModels(environmentId, project);
+  const [pickerOpen, setPickerOpen] = useState(false);
   const canPrepareLaunch = useAtomValue(
     sakubanEnvironment.prepareLaunch.permissionAtom(environmentId),
   );
@@ -147,6 +153,19 @@ export function SakubanLaunchPopover({
 
   const controlsDisabled = launching || saving || !canLaunch;
   const displayTitle = launching && launchingSectionTitle ? launchingSectionTitle : section.title;
+  const traitsInput: TraitsSelectionInput | null = inspected
+    ? {
+        provider: inspected.entry.driverKind,
+        instanceId: inspected.entry.instanceId,
+        models: inspected.entry.models,
+        model: inspected.selection.model,
+        modelOptions: inspected.selection.options,
+        promptUltrathink: "none",
+        allowPromptInjectedEffort: false,
+        onModelOptionsChange: (nextOptions) =>
+          setModelOptions(inspected.selection.instanceId, inspected.selection.model, nextOptions),
+      }
+    : null;
 
   return (
     <div
@@ -222,6 +241,9 @@ export function SakubanLaunchPopover({
             onToggleModel={toggleModel}
             onInstanceModelChange={toggleModel}
             multiSelect
+            open={pickerOpen}
+            onOpenChange={setPickerOpen}
+            effortColumn={<ComposerEffortColumn traits={traitsInput} />}
             lockedProvider={null}
             instanceEntries={instanceEntries}
             modelOptionsByInstance={modelOptionsByInstance}
@@ -253,20 +275,34 @@ export function SakubanLaunchPopover({
                     key={item.key}
                     className="inline-flex max-w-full items-center gap-1 rounded-md border border-border/70 bg-muted/40 py-0.5 ps-1.5 pe-1 text-xs text-foreground"
                   >
-                    <ProviderInstanceIcon
-                      driverKind={item.entry.driverKind}
-                      displayName={item.entry.displayName}
-                      accentColor={item.entry.accentColor}
-                      acpRegistryAgentId={item.entry.acpRegistryAgentId}
-                      acpRegistryIconUrl={item.entry.acpRegistryIconUrl}
-                      showBadge={showBadge}
-                      badgeText={badgeText}
-                      size="compact"
-                      indicatorBackground="var(--muted)"
-                      className="size-3.5"
-                      iconClassName="size-3.5"
-                    />
-                    <span className="truncate">{item.label}</span>
+                    <button
+                      type="button"
+                      disabled={controlsDisabled}
+                      onClick={() => {
+                        setInspectedKey(item.key);
+                        setPickerOpen(true);
+                      }}
+                      aria-label={gt`Configure ${{ model: accessibleModelName }}`}
+                      className="inline-flex min-w-0 items-center gap-1 rounded-sm text-left transition-colors hover:text-foreground/80 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-40"
+                    >
+                      <ProviderInstanceIcon
+                        driverKind={item.entry.driverKind}
+                        displayName={item.entry.displayName}
+                        accentColor={item.entry.accentColor}
+                        acpRegistryAgentId={item.entry.acpRegistryAgentId}
+                        acpRegistryIconUrl={item.entry.acpRegistryIconUrl}
+                        showBadge={showBadge}
+                        badgeText={badgeText}
+                        size="compact"
+                        indicatorBackground="var(--muted)"
+                        className="size-3.5"
+                        iconClassName="size-3.5"
+                      />
+                      <span className="truncate">{item.label}</span>
+                      {item.effortLabel ? (
+                        <span className="shrink-0 text-muted-foreground">· {item.effortLabel}</span>
+                      ) : null}
+                    </button>
                     <button
                       type="button"
                       disabled={controlsDisabled}

@@ -552,6 +552,7 @@ import {
   SakubanDeleteChapterResult,
   SakubanGetSectionHistoryInput,
   SakubanGetThreadProposalsInput,
+  SakubanGetThreadSpecDiffInput,
   SakubanGetThreadTelemetryInput,
   SakubanGetWorkspaceInput,
   SakubanOperationError,
@@ -561,6 +562,7 @@ import {
   SakubanRenameChapterResult,
   SakubanSectionHistoryResult,
   SakubanThreadProposalsResult,
+  SakubanThreadSpecDiffResult,
   SakubanThreadTelemetryResult,
   SakubanWorkspaceSnapshot,
   SakubanWriteChapterInput,
@@ -582,6 +584,7 @@ export const WS_METHODS = {
   sakubanCompileContext: "sakuban.compileContext",
   sakubanPrepareLaunch: "sakuban.prepareLaunch",
   sakubanGetThreadProposals: "sakuban.getThreadProposals",
+  sakubanGetThreadSpecDiff: "sakuban.getThreadSpecDiff",
   sakubanGetThreadTelemetry: "sakuban.getThreadTelemetry",
   sakubanGetSectionHistory: "sakuban.getSectionHistory",
   sakubanCheckpoint: "sakuban.checkpoint",
@@ -1953,6 +1956,12 @@ const WsSakubanGetThreadProposalsRpc = Rpc.make(WS_METHODS.sakubanGetThreadPropo
   error: Schema.Union([SakubanOperationError, EnvironmentAuthorizationError]),
 });
 
+const WsSakubanGetThreadSpecDiffRpc = Rpc.make(WS_METHODS.sakubanGetThreadSpecDiff, {
+  payload: SakubanGetThreadSpecDiffInput,
+  success: SakubanThreadSpecDiffResult,
+  error: Schema.Union([SakubanOperationError, EnvironmentAuthorizationError]),
+});
+
 const WsSakubanGetThreadTelemetryRpc = Rpc.make(WS_METHODS.sakubanGetThreadTelemetry, {
   payload: SakubanGetThreadTelemetryInput,
   success: SakubanThreadTelemetryResult,
@@ -3093,6 +3102,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsSakubanCompileContextRpc,
   WsSakubanPrepareLaunchRpc,
   WsSakubanGetThreadProposalsRpc,
+  WsSakubanGetThreadSpecDiffRpc,
   WsSakubanGetThreadTelemetryRpc,
   WsSakubanGetSectionHistoryRpc,
   WsSakubanCheckpointRpc,

@@ -196,6 +196,35 @@ export const SakubanThreadProposalsResult = Schema.Struct({
 });
 export type SakubanThreadProposalsResult = typeof SakubanThreadProposalsResult.Type;
 
+export const SakubanSpecDiffKind = Schema.Literals(["modified", "added", "removed"]);
+export type SakubanSpecDiffKind = typeof SakubanSpecDiffKind.Type;
+
+export const SakubanSpecDiffChange = Schema.Struct({
+  ref: Schema.String,
+  title: Schema.String,
+  role: SakubanContextRole,
+  kind: SakubanSpecDiffKind,
+  beforeText: Schema.NullOr(Schema.String),
+  afterText: Schema.NullOr(Schema.String),
+});
+export type SakubanSpecDiffChange = typeof SakubanSpecDiffChange.Type;
+
+export const SakubanGetThreadSpecDiffInput = Schema.Struct({
+  projectId: ProjectId,
+  threadId: ThreadId,
+});
+export type SakubanGetThreadSpecDiffInput = typeof SakubanGetThreadSpecDiffInput.Type;
+
+export const SakubanThreadSpecDiffResult = Schema.Struct({
+  threadId: ThreadId,
+  sectionRef: Schema.String,
+  scope: SakubanRunScope,
+  baselineAvailable: Schema.Boolean,
+  targetMissing: Schema.Boolean,
+  changes: Schema.Array(SakubanSpecDiffChange),
+});
+export type SakubanThreadSpecDiffResult = typeof SakubanThreadSpecDiffResult.Type;
+
 export const SakubanThreadRunTelemetry = Schema.Struct({
   threadId: ThreadId,
   runId: Schema.NullOr(RunId),

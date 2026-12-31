@@ -1136,6 +1136,10 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
                 ) {
                   e.preventDefault();
                   e.stopPropagation();
+                  if (props.multiSelect) {
+                    props.onFocusEffort();
+                    return;
+                  }
                   // The column shows the selected model's effort, so a highlighted model is picked
                   // first; the owning popup then moves focus to that model's levels.
                   const highlighted = highlightedModelKeyRef.current

@@ -14,6 +14,7 @@ import { useState } from "react";
 
 import { Button } from "~/components/ui/button";
 import { Kbd } from "~/components/ui/kbd";
+import { SharedTooltipTrigger } from "~/components/ui/shared-tooltip";
 import { cn } from "~/lib/utils";
 import { sakubanEnvironment, specEditsAtom, useSakubanThreadTelemetry } from "~/state/sakuban";
 import { RelativeTime } from "../RelativeTime";
@@ -35,6 +36,7 @@ function ThreadRow({
   specChanged,
   muted = false,
   onOpen,
+  onInspectSpecChange,
 }: {
   readonly thread: EnvironmentThreadShell;
   readonly telemetry: SakubanThreadRunTelemetry | null;
@@ -43,8 +45,52 @@ function ThreadRow({
   readonly specChanged: boolean;
   readonly muted?: boolean;
   readonly onOpen: () => void;
+  readonly onInspectSpecChange: () => void;
 }) {
+  const gt = useGT();
   const model = useThreadModelLabel(thread);
+
+  if (specChanged) {
+    return (
+      <div
+        className={cn(
+          "flex h-7 w-full min-w-0 items-center gap-1 rounded-md px-1.5 text-xs hover:bg-accent/50",
+          muted && "opacity-70",
+        )}
+      >
+        <button
+          type="button"
+          onClick={onOpen}
+          className="flex h-full min-w-0 flex-1 items-center gap-2 rounded-sm text-start outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+        >
+          <SakubanThreadDot thread={thread} />
+          <span dir="auto" className="max-w-1/2 shrink-0 truncate font-medium text-foreground">
+            {model}
+          </span>{" "}
+          {showStart ? (
+            <span className="hidden shrink-0 text-muted-foreground @3xs:inline">
+              <RelativeTime timestamp={thread.createdAt} />
+            </span>
+          ) : null}
+          <SakubanRunMetrics thread={thread} telemetry={telemetry} variant="compact" />
+        </button>
+        <SharedTooltipTrigger
+          render={
+            <button
+              type="button"
+              onClick={onInspectSpecChange}
+              aria-label={gt`View spec changes since this run started`}
+              className="ms-auto shrink-0 rounded px-1.5 py-0.5 font-medium text-warning-foreground outline-none transition-colors hover:bg-warning/15 hover:underline focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+            />
+          }
+          label={<T>View what changed in the spec</T>}
+        >
+          <T context="the spec was edited after this run started">Spec changed</T>
+        </SharedTooltipTrigger>
+      </div>
+    );
+  }
+
   return (
     <button
       type="button"
@@ -65,13 +111,7 @@ function ThreadRow({
       ) : null}
       <SakubanRunMetrics thread={thread} telemetry={telemetry} variant="compact" />
       <span className="ms-auto min-w-0 truncate">
-        {specChanged ? (
-          <span className="text-warning-foreground">
-            <T context="the spec was edited after this run started">Spec changed</T>
-          </span>
-        ) : (
-          <SakubanThreadStatusLabel thread={thread} />
-        )}
+        <SakubanThreadStatusLabel thread={thread} />
       </span>
     </button>
   );
@@ -91,6 +131,7 @@ export function SakubanCardFooter({
   onCompare,
   onOpenThread,
   onOpenProposals,
+  onOpenSpecChanges,
 }: {
   readonly environmentId: EnvironmentId;
   readonly projectId: ProjectId;
@@ -105,6 +146,7 @@ export function SakubanCardFooter({
   readonly onCompare: () => void;
   readonly onOpenThread: (threadId: ThreadId) => void;
   readonly onOpenProposals: (threadId: ThreadId) => void;
+  readonly onOpenSpecChanges: (threadId: ThreadId) => void;
 }) {
   const gt = useGT();
   const [showSettled, setShowSettled] = useState(false);
@@ -173,6 +215,7 @@ export function SakubanCardFooter({
                 }
                 muted={threads?.settled.includes(thread) ?? false}
                 onOpen={() => onOpenThread(thread.id)}
+                onInspectSpecChange={() => onOpenSpecChanges(thread.id)}
               />
             </li>
           ))}

@@ -1,16 +1,24 @@
 import { useAtomValue } from "@effect/atom-react";
+import { isReasoningControl } from "@t3tools/client-runtime/model-traits";
 import { resolveProvidersForCwd } from "@t3tools/client-runtime/providerSkills";
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/models";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { ProviderOptionSelection } from "@t3tools/contracts/model";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
-import { createModelSelection, normalizeSelectionOptions } from "@t3tools/shared/model";
+import {
+  createModelSelection,
+  getProviderOptionCurrentLabel,
+  normalizeSelectionOptions,
+} from "@t3tools/shared/model";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
+import { useState } from "react";
 
 import { resolveModelPickerSelectedModel } from "~/components/chat/ModelPickerContent";
 import { getTriggerDisplayModelName, type ModelEsque } from "~/components/chat/providerIconUtils";
+import { getTraitsSectionVisibility } from "~/components/chat/TraitsPicker";
 import { rememberedModelOptions } from "~/components/chat/useComposerSelection";
 import { useLocalStorage } from "~/hooks/useLocalStorage";
 import { useEnvironmentSettings } from "~/hooks/useSettings";
@@ -25,11 +33,14 @@ import { providersIgnoringCheckedAtAtom } from "~/state/server";
 
 const LAST_MODELS_STORAGE_KEY = "t3code:sakuban:last-models";
 const LastModelsSchema = Schema.NullOr(Schema.Array(Schema.String));
+const LAST_MODEL_OPTIONS_STORAGE_KEY = "t3code:sakuban:last-model-options";
+const LastModelOptionsSchema = Schema.Record(Schema.String, Schema.Array(ProviderOptionSelection));
 const decodeProviderInstanceId = Schema.decodeUnknownOption(ProviderInstanceId);
 
 interface SakubanSelectedModel {
   readonly key: string;
   readonly label: string;
+  readonly effortLabel: string | null;
   readonly entry: ProviderInstanceEntry;
   readonly selection: ModelSelection;
 }
@@ -54,6 +65,7 @@ function resolveSelectedModel(
   model: string,
   entryById: ReadonlyMap<ProviderInstanceId, ProviderInstanceEntry>,
   optionsByInstance: ReadonlyMap<ProviderInstanceId, ReadonlyArray<ModelEsque>>,
+  savedOptionsByKey: Readonly<Record<string, ReadonlyArray<ProviderOptionSelection>>>,
   explicitOptions?: ModelSelection["options"],
 ): SakubanSelectedModel | null {
   const entry = entryById.get(instanceId);
@@ -65,20 +77,35 @@ function resolveSelectedModel(
     options,
   });
   if (!option || option.isUnavailable) return null;
+  const key = toModelKey(instanceId, option.slug);
   const modelCapabilities = entry.models.find((c) => c.slug === option.slug)?.capabilities;
+  const rawOptions =
+    savedOptionsByKey[key] ?? explicitOptions ?? rememberedModelOptions(instanceId, option.slug);
+  const selection = normalizeSelectionOptions(
+    createModelSelection(instanceId, option.slug, rawOptions),
+    entry.driverKind,
+    modelCapabilities,
+  );
+  const visibility = getTraitsSectionVisibility({
+    provider: entry.driverKind,
+    models: entry.models,
+    model: option.slug,
+    modelOptions: selection.options,
+    promptUltrathink: "none",
+    allowPromptInjectedEffort: false,
+  });
+  const reasoningSelect = visibility.selectDescriptors.find(isReasoningControl) ?? null;
+  const effortLabel = reasoningSelect
+    ? (getProviderOptionCurrentLabel(reasoningSelect) ?? null)
+    : visibility.thinkingDescriptor && visibility.thinkingEnabled === true
+      ? visibility.thinkingDescriptor.label
+      : null;
   return {
-    key: toModelKey(instanceId, option.slug),
+    key,
     label: getTriggerDisplayModelName(option, entry.driverKind),
+    effortLabel,
     entry,
-    selection: normalizeSelectionOptions(
-      createModelSelection(
-        instanceId,
-        option.slug,
-        explicitOptions ?? rememberedModelOptions(instanceId, option.slug),
-      ),
-      entry.driverKind,
-      modelCapabilities,
-    ),
+    selection,
   };
 }
 
@@ -89,8 +116,15 @@ export function useSakubanModels(
   readonly instanceEntries: ReadonlyArray<ProviderInstanceEntry>;
   readonly modelOptionsByInstance: ReadonlyMap<ProviderInstanceId, ReadonlyArray<ModelEsque>>;
   readonly selected: ReadonlyArray<SakubanSelectedModel>;
+  readonly inspected: SakubanSelectedModel | null;
   readonly activeInstanceId: ProviderInstanceId | null;
   readonly activeModel: string;
+  readonly setInspectedKey: (key: string | null) => void;
+  readonly setModelOptions: (
+    instanceId: ProviderInstanceId,
+    model: string,
+    nextOptions: ReadonlyArray<ProviderOptionSelection> | undefined,
+  ) => void;
   readonly toggleModel: (instanceId: ProviderInstanceId, model: string) => void;
   readonly removeModel: (key: string) => void;
   readonly clearModels: () => void;
@@ -103,6 +137,12 @@ export function useSakubanModels(
     null,
     LastModelsSchema,
   );
+  const [savedOptionsByKey, setSavedOptionsByKey] = useLocalStorage(
+    `${LAST_MODEL_OPTIONS_STORAGE_KEY}:${environmentId}`,
+    {},
+    LastModelOptionsSchema,
+  );
+  const [inspectedKey, setInspectedKey] = useState<string | null>(null);
 
   const instanceEntries = providerInstanceEntriesFor(providers, settings, project.id);
   const entryById = new Map(instanceEntries.map((entry) => [entry.instanceId, entry] as const));
@@ -117,6 +157,7 @@ export function useSakubanModels(
         projectDefault.model,
         entryById,
         baseOptionsByInstance,
+        savedOptionsByKey,
         projectDefault.options,
       );
       if (resolved) return resolved;
@@ -130,6 +171,7 @@ export function useSakubanModels(
         settings.defaultModelSelection.model,
         entryById,
         baseOptionsByInstance,
+        savedOptionsByKey,
         settings.defaultModelSelection.options,
       );
       if (resolved) return resolved;
@@ -146,6 +188,7 @@ export function useSakubanModels(
         providerDefault.model,
         entryById,
         baseOptionsByInstance,
+        savedOptionsByKey,
         providerDefault.options,
       );
       if (resolved) return resolved;
@@ -164,6 +207,7 @@ export function useSakubanModels(
           firstModel.slug,
           entryById,
           baseOptionsByInstance,
+          savedOptionsByKey,
         )
       : null;
   };
@@ -186,6 +230,7 @@ export function useSakubanModels(
         parsed.model,
         entryById,
         baseOptionsByInstance,
+        savedOptionsByKey,
       );
       if (resolved && !seen.has(resolved.key)) {
         seen.add(resolved.key);
@@ -201,10 +246,17 @@ export function useSakubanModels(
     }
   }
 
+  const inspected = selected.find((item) => item.key === inspectedKey) ?? selected.at(-1) ?? null;
+
   const firstReadyEntry =
     instanceEntries.find(isProviderInstancePickerReady) ?? instanceEntries[0] ?? null;
-  const activeInstanceId = selected[0]?.selection.instanceId ?? firstReadyEntry?.instanceId ?? null;
+  const activeInstanceId =
+    inspected?.selection.instanceId ??
+    selected[0]?.selection.instanceId ??
+    firstReadyEntry?.instanceId ??
+    null;
   const activeModel =
+    inspected?.selection.model ??
     selected[0]?.selection.model ??
     (activeInstanceId ? (baseOptionsByInstance.get(activeInstanceId)?.[0]?.slug ?? "") : "");
 
@@ -219,6 +271,9 @@ export function useSakubanModels(
     const key = toModelKey(instanceId, model);
     const isCurrentlySelected = selected.some((item) => item.key === key);
     if (isCurrentlySelected) {
+      if (key === inspectedKey) {
+        setInspectedKey(null);
+      }
       if (usedFallback || selected.length === 1) {
         setRememberedKeys([]);
       } else {
@@ -227,6 +282,7 @@ export function useSakubanModels(
       }
       return;
     }
+    setInspectedKey(key);
     const base = usedFallback
       ? [...(rememberedKeys ?? []), ...selected.map((item) => item.key)]
       : (rememberedKeys ?? selected.map((item) => item.key));
@@ -234,6 +290,9 @@ export function useSakubanModels(
   };
 
   const removeModel = (key: string) => {
+    if (key === inspectedKey) {
+      setInspectedKey(null);
+    }
     if (usedFallback || (selected.length === 1 && selected[0]?.key === key)) {
       setRememberedKeys([]);
       return;
@@ -243,15 +302,33 @@ export function useSakubanModels(
   };
 
   const clearModels = () => {
+    setInspectedKey(null);
     setRememberedKeys([]);
+  };
+
+  const setModelOptions = (
+    instanceId: ProviderInstanceId,
+    model: string,
+    nextOptions: ReadonlyArray<ProviderOptionSelection> | undefined,
+  ) => {
+    const key = toModelKey(instanceId, model);
+    setSavedOptionsByKey((prev) => ({
+      ...prev,
+      // Keep an explicit empty array when the user chooses the model's built-in default so
+      // it overrides any project/environment default or sticky composer option.
+      [key]: nextOptions ?? [],
+    }));
   };
 
   return {
     instanceEntries,
     modelOptionsByInstance,
     selected,
+    inspected,
     activeInstanceId,
     activeModel,
+    setInspectedKey,
+    setModelOptions,
     toggleModel,
     removeModel,
     clearModels,

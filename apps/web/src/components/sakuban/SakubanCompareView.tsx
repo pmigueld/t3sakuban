@@ -24,6 +24,7 @@ export interface SakubanCompareViewProps {
   readonly onOpenThread: (threadId: ThreadId) => void;
   readonly onSelectSection?: ((ref: string) => void) | undefined;
   readonly onProposalApplied?: (() => void) | undefined;
+  readonly onOpenSpecChanges?: ((threadId: ThreadId) => void) | undefined;
 }
 
 export function SakubanCompareView({
@@ -36,6 +37,7 @@ export function SakubanCompareView({
   onOpenThread,
   onSelectSection,
   onProposalApplied,
+  onOpenSpecChanges,
 }: SakubanCompareViewProps) {
   const [openProposalThreadIds, setOpenProposalThreadIds] = useState<ReadonlySet<string>>(
     new Set(),
@@ -112,9 +114,21 @@ export function SakubanCompareView({
                         </Badge>
                       ) : null}
                       {drifted ? (
-                        <Badge size="sm" variant="warning">
-                          <T>Spec changed</T>
-                        </Badge>
+                        onOpenSpecChanges ? (
+                          <button
+                            type="button"
+                            onClick={() => onOpenSpecChanges(thread.id)}
+                            className="cursor-pointer rounded transition-opacity hover:opacity-85 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+                          >
+                            <Badge size="sm" variant="warning">
+                              <T>Spec changed</T>
+                            </Badge>
+                          </button>
+                        ) : (
+                          <Badge size="sm" variant="warning">
+                            <T>Spec changed</T>
+                          </Badge>
+                        )
                       ) : null}
                     </div>
                     <SakubanRunMetrics thread={thread} telemetry={telemetry} variant="detailed" />

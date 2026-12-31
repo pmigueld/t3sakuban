@@ -9,6 +9,7 @@ import {
   type SakubanDeleteChapterResult,
   type SakubanGetSectionHistoryInput,
   type SakubanGetThreadProposalsInput,
+  type SakubanGetThreadSpecDiffInput,
   type SakubanGetThreadTelemetryInput,
   type SakubanGetWorkspaceInput,
   type SakubanGitState,
@@ -23,6 +24,7 @@ import {
   type SakubanSpecFile,
   type SakubanThreadProposalsResult,
   type SakubanThreadRunTelemetry,
+  type SakubanThreadSpecDiffResult,
   type SakubanThreadTelemetryResult,
   type SakubanWorkspaceSnapshot,
   type SakubanWriteChapterInput,
@@ -33,6 +35,7 @@ import {
   chapterKeyOf,
   comparePaths,
   compileContext as compileSakubanContext,
+  diffCompiledContexts,
   getSection,
   hashText,
   parseChapter,
@@ -98,6 +101,9 @@ export class SakubanService extends Context.Service<
     readonly getThreadProposals: (
       input: SakubanGetThreadProposalsInput,
     ) => Effect.Effect<SakubanThreadProposalsResult, SakubanOperationError>;
+    readonly getThreadSpecDiff: (
+      input: SakubanGetThreadSpecDiffInput,
+    ) => Effect.Effect<SakubanThreadSpecDiffResult, SakubanOperationError>;
     readonly getThreadTelemetry: (
       input: SakubanGetThreadTelemetryInput,
     ) => Effect.Effect<SakubanThreadTelemetryResult, SakubanOperationError>;
@@ -155,6 +161,11 @@ function parsePorcelainPath(line: string): string | null {
 function toSpecRelPath(repoRelPath: string, specDir: string): string {
   const prefix = `${specDir}/`;
   return repoRelPath.startsWith(prefix) ? repoRelPath.slice(prefix.length) : repoRelPath;
+}
+
+function extractTargetBlock(text: string): string | null {
+  const match = /<target(-\d+)?[^>]*>\n([\s\S]*?)\n<\/target\1>/.exec(text);
+  return match?.[2] ?? null;
 }
 
 const make = Effect.gen(function* () {
@@ -901,6 +912,165 @@ const make = Effect.gen(function* () {
     };
   });
 
+  const getThreadSpecDiff: SakubanService["Service"]["getThreadSpecDiff"] = Effect.fn(
+    "SakubanService.getThreadSpecDiff",
+  )(function* (input) {
+    const workspaceRoot = yield* resolveProjectRoot(input.projectId);
+    const specDir = yield* readSpecDir(workspaceRoot);
+    const thread = yield* threads.getThreadShell(input.threadId).pipe(
+      Effect.mapError(
+        (cause) =>
+          new SakubanOperationError({
+            message: `Failed to load thread ${input.threadId}.`,
+            code: "thread_lookup_failed",
+            cause,
+          }),
+      ),
+    );
+    if (thread === null || thread.projectId !== input.projectId) {
+      return yield* new SakubanOperationError({
+        message: `Thread ${input.threadId} was not found in project ${input.projectId}.`,
+        code: "thread_not_found",
+      });
+    }
+
+    const origin = thread.specOrigin;
+    if (!origin) {
+      return {
+        threadId: input.threadId,
+        sectionRef: "",
+        scope: "slice",
+        baselineAvailable: false,
+        targetMissing: false,
+        changes: [],
+      };
+    }
+
+    const currentSnapshot = yield* getWorkspace({ projectId: input.projectId });
+    const currentWs = buildWorkspace([...currentSnapshot.files]);
+
+    const baseCommit = origin.baseCommit ?? null;
+    if (baseCommit !== null) {
+      const verified = yield* runGit(workspaceRoot, [
+        "rev-parse",
+        "--verify",
+        "--quiet",
+        `${baseCommit}^{commit}`,
+      ]).pipe(Effect.orElseSucceed(() => null));
+      if (verified !== null && verified.code === 0) {
+        const baseMap = yield* readGitSpecMap(workspaceRoot, specDir, baseCommit);
+        const baseFiles = [...baseMap.entries()].map(([filePath, content]) => ({
+          path: filePath,
+          content,
+          hash: hashText(content),
+          mtimeMs: 0,
+        }));
+        const baseWs = buildWorkspace(baseFiles);
+        const diff = diffCompiledContexts(baseWs, currentWs, origin.sectionRef, origin.scope);
+        return {
+          threadId: input.threadId,
+          sectionRef: origin.sectionRef,
+          scope: origin.scope,
+          baselineAvailable: true,
+          targetMissing: diff.targetMissing,
+          changes: [...diff.changes],
+        };
+      }
+    }
+
+    const records = yield* threads
+      .getThreadRecords(input.threadId, ["messages"], { messageRoles: ["user"] })
+      .pipe(Effect.orElseSucceed(() => null));
+    const earliestUserMessage = records?.messages.reduce<(typeof records.messages)[number] | null>(
+      (earliest, candidate) =>
+        earliest === null || candidate.createdAt < earliest.createdAt ? candidate : earliest,
+      null,
+    );
+    const firstUserText = earliestUserMessage?.text ?? null;
+    const currentCompiled = compileSakubanContext(currentWs, origin.sectionRef, origin.scope, {
+      specDir,
+    });
+
+    if (firstUserText !== null && firstUserText.length > 0) {
+      const sectionTitle =
+        getSection(currentWs, origin.sectionRef)?.title ?? origin.sectionTitle ?? origin.sectionRef;
+      const extractedBefore = extractTargetBlock(firstUserText);
+      if (currentCompiled === null) {
+        return {
+          threadId: input.threadId,
+          sectionRef: origin.sectionRef,
+          scope: origin.scope,
+          baselineAvailable: true,
+          targetMissing: true,
+          changes: [
+            {
+              ref: origin.sectionRef,
+              title: sectionTitle,
+              role: "target",
+              kind: "removed",
+              beforeText: extractedBefore ?? firstUserText,
+              afterText: null,
+            },
+          ],
+        };
+      }
+
+      const extractedAfter = extractTargetBlock(currentCompiled.text);
+      if (extractedBefore !== null && extractedAfter !== null) {
+        return {
+          threadId: input.threadId,
+          sectionRef: origin.sectionRef,
+          scope: origin.scope,
+          baselineAvailable: true,
+          targetMissing: false,
+          changes:
+            extractedBefore === extractedAfter
+              ? []
+              : [
+                  {
+                    ref: origin.sectionRef,
+                    title: sectionTitle,
+                    role: "target",
+                    kind: "modified",
+                    beforeText: extractedBefore,
+                    afterText: extractedAfter,
+                  },
+                ],
+        };
+      }
+
+      return {
+        threadId: input.threadId,
+        sectionRef: origin.sectionRef,
+        scope: origin.scope,
+        baselineAvailable: true,
+        targetMissing: false,
+        changes:
+          firstUserText === currentCompiled.text
+            ? []
+            : [
+                {
+                  ref: origin.sectionRef,
+                  title: sectionTitle,
+                  role: "target",
+                  kind: "modified",
+                  beforeText: firstUserText,
+                  afterText: currentCompiled.text,
+                },
+              ],
+      };
+    }
+
+    return {
+      threadId: input.threadId,
+      sectionRef: origin.sectionRef,
+      scope: origin.scope,
+      baselineAvailable: false,
+      targetMissing: currentCompiled === null,
+      changes: [],
+    };
+  });
+
   const getThreadTelemetry: SakubanService["Service"]["getThreadTelemetry"] = Effect.fn(
     "SakubanService.getThreadTelemetry",
   )(function* (input) {
@@ -1237,6 +1407,7 @@ const make = Effect.gen(function* () {
     compileContext,
     prepareLaunch,
     getThreadProposals,
+    getThreadSpecDiff,
     getThreadTelemetry,
     getSectionHistory,
     checkpoint,

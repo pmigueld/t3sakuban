@@ -69,6 +69,17 @@ export type RunScope = "slice" | "chain";
 
 export type ContextRole = "pinned" | "preamble" | "lineage" | "reference" | "target";
 
+export type ContextDiffKind = "modified" | "added" | "removed";
+
+export interface ContextDiffChange {
+  readonly ref: string;
+  readonly title: string;
+  readonly role: ContextRole;
+  readonly kind: ContextDiffKind;
+  readonly beforeText: string | null;
+  readonly afterText: string | null;
+}
+
 export interface ContextPart {
   role: ContextRole;
   ref: string;

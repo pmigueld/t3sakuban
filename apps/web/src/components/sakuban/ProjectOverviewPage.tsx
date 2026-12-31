@@ -66,7 +66,11 @@ import { SakubanCardFooter } from "./SakubanCardFooter";
 import { SakubanCheckoutPicker } from "./SakubanCheckoutPicker";
 import { SakubanColumnsCanvas } from "./SakubanColumnsCanvas";
 import { SakubanCompareView } from "./SakubanCompareView";
-import { SakubanHistorySheet, SakubanProposalsSheet } from "./SakubanDialogs";
+import {
+  SakubanHistorySheet,
+  SakubanProposalsSheet,
+  SakubanSpecChangeSheet,
+} from "./SakubanDialogs";
 import { SakubanDocumentView } from "./SakubanDocumentView";
 import { SakubanEmptySpecCard } from "./SakubanEmptySpecCard";
 import { isEditableTarget } from "./sakubanKeys";
@@ -185,6 +189,7 @@ export function ProjectOverviewPage() {
   const [treeSyncId, setTreeSyncId] = useState(0);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [proposalsThreadId, setProposalsThreadId] = useState<ThreadId | null>(null);
+  const [specDiffThreadId, setSpecDiffThreadId] = useState<ThreadId | null>(null);
   const [compareThreadIds, setCompareThreadIds] = useState<ReadonlyArray<ThreadId> | null>(null);
   const [pendingDiscardAction, setPendingDiscardAction] = useState<(() => void) | null>(null);
   const [isEditorDirty, setIsEditorDirty] = useState(false);
@@ -294,6 +299,11 @@ export function ProjectOverviewPage() {
           threads: projectThreads,
           workspace,
         })
+      : null;
+
+  const specDiffThread =
+    specDiffThreadId !== null
+      ? (projectThreads.find((t) => t.id === specDiffThreadId) ?? null)
       : null;
 
   const liveProjectThreads = projectThreads.filter((t) => t.archivedAt === null);
@@ -464,6 +474,15 @@ export function ProjectOverviewPage() {
       setEditingRef(null);
     }
     selectChapter();
+  };
+
+  const handleRerunFromSpecDiff = (sectionRef: string) => {
+    guardDirty(() => {
+      setCompareThreadIds(null);
+      updateSearch({ view: "board", mode: "columns", section: sectionRef });
+      applySelectSection(sectionRef);
+      setRunOpen(true);
+    });
   };
 
   const handleOpenBoard = (sectionRef?: string) => {
@@ -753,6 +772,7 @@ export function ProjectOverviewPage() {
                 onOpenBoard={handleOpenBoard}
                 onOpenThread={handleOpenThread}
                 onOpenCompare={handleOpenCompare}
+                onOpenSpecChanges={(threadId) => setSpecDiffThreadId(threadId)}
               />
             </div>
           ) : null
@@ -914,6 +934,7 @@ export function ProjectOverviewPage() {
                   onOpenThread={handleOpenThread}
                   onSelectSection={handleSelectSection}
                   onProposalApplied={controller.refresh}
+                  onOpenSpecChanges={(threadId) => setSpecDiffThreadId(threadId)}
                 />
               </div>
             ) : (
@@ -1034,6 +1055,7 @@ export function ProjectOverviewPage() {
                             onCompare={() => handleOpenCompare(section.ref)}
                             onOpenThread={handleOpenThread}
                             onOpenProposals={(threadId) => setProposalsThreadId(threadId)}
+                            onOpenSpecChanges={(threadId) => setSpecDiffThreadId(threadId)}
                           />
                         ) : null
                       }
@@ -1135,6 +1157,20 @@ export function ProjectOverviewPage() {
             onSelectThread={(threadId) => setProposalsThreadId(threadId)}
             currentFiles={controller.files}
             onApplied={controller.refresh}
+          />
+          <SakubanSpecChangeSheet
+            open={specDiffThread !== null}
+            onOpenChange={(nextOpen) => {
+              if (!nextOpen) setSpecDiffThreadId(null);
+            }}
+            environmentId={environmentId}
+            projectId={projectId}
+            thread={specDiffThread}
+            specRevisionKey={controller.files.map((f) => `${f.path}:${f.hash}`).join("|")}
+            canLaunch={canLaunch}
+            onOpenThread={handleOpenThread}
+            onSelectSection={(ref) => handleOpenBoard(ref)}
+            onRerunSection={handleRerunFromSpecDiff}
           />
         </>
       ) : null}

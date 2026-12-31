@@ -36,6 +36,7 @@ export interface GeminiOverviewHubProps {
   readonly onOpenBoard: (sectionRef?: string) => void;
   readonly onOpenThread: (threadId: ThreadId) => void;
   readonly onOpenCompare: (sectionRef: string, threadIds: ReadonlyArray<ThreadId>) => void;
+  readonly onOpenSpecChanges?: ((threadId: ThreadId) => void) | undefined;
 }
 
 function formatModelLabel(thread: EnvironmentThreadShell): string | null {
@@ -51,6 +52,7 @@ function ThreadRow({
   onOpenBoard,
   onOpenThread,
   onOpenCompare,
+  onOpenSpecChanges,
 }: {
   readonly thread: EnvironmentThreadShell;
   readonly tone: "attention" | "working" | "neutral";
@@ -59,6 +61,7 @@ function ThreadRow({
   readonly onOpenBoard: (sectionRef?: string) => void;
   readonly onOpenThread: (threadId: ThreadId) => void;
   readonly onOpenCompare: (sectionRef: string, threadIds: ReadonlyArray<ThreadId>) => void;
+  readonly onOpenSpecChanges?: ((threadId: ThreadId) => void) | undefined;
 }) {
   const origin = getThreadSpecOrigin(thread);
   const resolvedRef = origin
@@ -91,9 +94,21 @@ function ThreadRow({
               {thread.title}
             </button>
             {drifted ? (
-              <Badge size="sm" variant="warning">
-                <T>Spec changed</T>
-              </Badge>
+              onOpenSpecChanges ? (
+                <button
+                  type="button"
+                  onClick={() => onOpenSpecChanges(thread.id)}
+                  className="cursor-pointer rounded transition-opacity hover:opacity-85 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+                >
+                  <Badge size="sm" variant="warning">
+                    <T>Spec changed</T>
+                  </Badge>
+                </button>
+              ) : (
+                <Badge size="sm" variant="warning">
+                  <T>Spec changed</T>
+                </Badge>
+              )
             ) : null}
             {steered ? (
               <Badge size="sm" variant="outline">
@@ -165,6 +180,7 @@ export function GeminiOverviewHub({
   onOpenBoard,
   onOpenThread,
   onOpenCompare,
+  onOpenSpecChanges,
 }: GeminiOverviewHubProps) {
   const hasSpec = overview.specChapters.length > 0;
 
@@ -214,6 +230,7 @@ export function GeminiOverviewHub({
                       onOpenBoard={onOpenBoard}
                       onOpenThread={onOpenThread}
                       onOpenCompare={onOpenCompare}
+                      onOpenSpecChanges={onOpenSpecChanges}
                     />
                   ))}
                 </div>
@@ -248,6 +265,7 @@ export function GeminiOverviewHub({
                       onOpenBoard={onOpenBoard}
                       onOpenThread={onOpenThread}
                       onOpenCompare={onOpenCompare}
+                      onOpenSpecChanges={onOpenSpecChanges}
                     />
                   ))}
                 </div>
@@ -275,6 +293,7 @@ export function GeminiOverviewHub({
                       onOpenBoard={onOpenBoard}
                       onOpenThread={onOpenThread}
                       onOpenCompare={onOpenCompare}
+                      onOpenSpecChanges={onOpenSpecChanges}
                     />
                   ))}
                 </div>

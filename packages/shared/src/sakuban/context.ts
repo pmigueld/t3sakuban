@@ -3,6 +3,7 @@ import { formatHeadingLine } from "./parse.ts";
 import type {
   Chapter,
   CompiledContext,
+  ContextDiffChange,
   ContextPart,
   ContextRole,
   RunScope,
@@ -15,6 +16,7 @@ import {
   getSection,
   getSiblings,
   resolveLink,
+  resolveStoredRef,
   type SpecWorkspace,
 } from "./workspace.ts";
 
@@ -117,12 +119,24 @@ function preambleBlock(chapter: Chapter): Block {
   };
 }
 
-export function compileContext(
+interface CompiledBlocksResult {
+  readonly target: Section;
+  readonly pinned: Block[];
+  readonly lineageBlocks: Block[];
+  readonly referenceBlocks: Block[];
+  readonly targetBlock: Block;
+  readonly blocks: ReadonlyArray<Block>;
+  readonly pinnedSections: Section[];
+  readonly lineageSections: Section[];
+  readonly sortedReferences: Section[];
+  readonly targetSections: Section[];
+}
+
+function compileContextBlocks(
   ws: SpecWorkspace,
   targetRef: string,
   scope: RunScope,
-  options: CompileOptions = {},
-): CompiledContext | null {
+): CompiledBlocksResult | null {
   const target = getSection(ws, targetRef);
   if (!target) return null;
   const chapter = ws.chapterByKey.get(target.chapterKey);
@@ -226,6 +240,116 @@ export function compileContext(
     ` scope="${scope}"`,
   );
 
+  const blocks = [...pinned, ...lineageBlocks, ...referenceBlocks, targetBlock];
+
+  return {
+    target,
+    pinned,
+    lineageBlocks,
+    referenceBlocks,
+    targetBlock,
+    blocks,
+    pinnedSections,
+    lineageSections,
+    sortedReferences,
+    targetSections,
+  };
+}
+
+const CONTEXT_ROLE_SORT_ORDER: Record<ContextRole, number> = {
+  target: 0,
+  lineage: 1,
+  preamble: 2,
+  reference: 3,
+  pinned: 4,
+};
+
+export function diffCompiledContexts(
+  beforeWs: SpecWorkspace,
+  currentWs: SpecWorkspace,
+  targetRef: string,
+  scope: RunScope,
+): { readonly targetMissing: boolean; readonly changes: ReadonlyArray<ContextDiffChange> } {
+  const before = compileContextBlocks(beforeWs, targetRef, scope);
+  const resolvedAfterRef =
+    getSection(currentWs, targetRef)?.ref ?? resolveStoredRef(currentWs, targetRef)?.ref ?? null;
+  const after =
+    resolvedAfterRef === null ? null : compileContextBlocks(currentWs, resolvedAfterRef, scope);
+  const targetMissing = after === null;
+
+  const beforeBlocks = before?.blocks ?? [];
+  const afterBlocks = after?.blocks ?? [];
+
+  const blockKey = (b: Block) => `${b.role}:${b.ref}`;
+  const beforeByKey = new Map(beforeBlocks.map((b) => [blockKey(b), b]));
+  const afterByKey = new Map(afterBlocks.map((b) => [blockKey(b), b]));
+
+  const changes: ContextDiffChange[] = [];
+
+  for (const afterBlock of afterBlocks) {
+    const prevBlock = beforeByKey.get(blockKey(afterBlock));
+    if (prevBlock !== undefined) {
+      if (prevBlock.text !== afterBlock.text) {
+        changes.push({
+          ref: afterBlock.ref,
+          title: afterBlock.title,
+          role: afterBlock.role,
+          kind: "modified",
+          beforeText: prevBlock.text,
+          afterText: afterBlock.text,
+        });
+      }
+    } else {
+      changes.push({
+        ref: afterBlock.ref,
+        title: afterBlock.title,
+        role: afterBlock.role,
+        kind: "added",
+        beforeText: null,
+        afterText: afterBlock.text,
+      });
+    }
+  }
+
+  for (const beforeBlock of beforeBlocks) {
+    if (!afterByKey.has(blockKey(beforeBlock))) {
+      changes.push({
+        ref: beforeBlock.ref,
+        title: beforeBlock.title,
+        role: beforeBlock.role,
+        kind: "removed",
+        beforeText: beforeBlock.text,
+        afterText: null,
+      });
+    }
+  }
+
+  changes.sort((a, b) => CONTEXT_ROLE_SORT_ORDER[a.role] - CONTEXT_ROLE_SORT_ORDER[b.role]);
+
+  return { targetMissing, changes };
+}
+
+export function compileContext(
+  ws: SpecWorkspace,
+  targetRef: string,
+  scope: RunScope,
+  options: CompileOptions = {},
+): CompiledContext | null {
+  const compiled = compileContextBlocks(ws, targetRef, scope);
+  if (!compiled) return null;
+  const {
+    target,
+    pinned,
+    lineageBlocks,
+    referenceBlocks,
+    targetBlock,
+    blocks,
+    pinnedSections,
+    lineageSections,
+    sortedReferences,
+    targetSections,
+  } = compiled;
+
   const parent = lineageSections.filter((s) => s.chapterKey === target.chapterKey).pop() ?? null;
   const outlineLines: string[] = [];
   const indent = parent ? "  " : "";
@@ -250,7 +374,6 @@ export function compileContext(
     outlineLines.join("\n"),
   ].join("\n");
 
-  const blocks = [...pinned, ...lineageBlocks, ...referenceBlocks, targetBlock];
   const briefProbe = buildBrief(options.specDir, (name) => `${name}\u0000`);
   const quoted = [...blocks.map((b) => b.text), outlineText, briefProbe].join("\n");
   let suffix = "";

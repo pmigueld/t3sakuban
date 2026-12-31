@@ -77,7 +77,13 @@ function diffRows(before: string, after: string): DiffRow[] {
   return rows;
 }
 
-function DiffPreview({ before, after }: { readonly before: string; readonly after: string }) {
+export function DiffPreview({
+  before,
+  after,
+}: {
+  readonly before: string;
+  readonly after: string;
+}) {
   return (
     <div className="max-h-64 overflow-y-auto rounded-md bg-muted/30 py-1 font-mono text-2xs leading-relaxed">
       {diffRows(before, after).map((row) =>
