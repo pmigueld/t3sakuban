@@ -56,10 +56,18 @@ const STATUS_LOOKS = {
   },
 } satisfies Record<SectionStatus, unknown>;
 
+export const SECTION_STATUS_LABELS = {
+  draft: STATUS_LOOKS.draft.label,
+  ready: STATUS_LOOKS.ready.label,
+  "in-progress": STATUS_LOOKS["in-progress"].label,
+  done: STATUS_LOOKS.done.label,
+  blocked: STATUS_LOOKS.blocked.label,
+} satisfies Record<SectionStatus, unknown>;
+
 const dotClass = (status: SectionStatus) =>
   cn("size-2 shrink-0 rounded-full", STATUS_LOOKS[status].dot);
 
-function SectionStatusDot({ status }: { readonly status: SectionStatus | null }) {
+export function SectionStatusDot({ status }: { readonly status: SectionStatus | null }) {
   const m = useMessages();
   if (status === null) return null;
   const label = m(STATUS_LOOKS[status].label);

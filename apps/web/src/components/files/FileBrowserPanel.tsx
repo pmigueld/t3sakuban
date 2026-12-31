@@ -76,6 +76,8 @@ interface FileBrowserPanelProps {
   onRefreshSelectedFile?: () => void;
   workspaceMutationId: string | null;
   answersPanelFind?: boolean;
+  filterEntry?: (entry: ProjectEntry) => boolean;
+  focusOnExternalReveal?: boolean;
 }
 
 function treePath(entry: ProjectEntry): string {
@@ -152,10 +154,15 @@ function buildTreeEntries(
   searchEntries: readonly ProjectEntry[],
   searchPending: boolean,
   query: string,
+  filterEntry?: (entry: ProjectEntry) => boolean,
 ) {
-  const result = new Map(directoryEntries.map((entry) => [entry.path, entry]));
+  const filteredDirectoryEntries = filterEntry
+    ? directoryEntries.filter(filterEntry)
+    : directoryEntries;
+  const result = new Map(filteredDirectoryEntries.map((entry) => [entry.path, entry]));
   if (query.trim() && !searchPending) {
-    for (const entry of searchEntries) {
+    const filteredSearchEntries = filterEntry ? searchEntries.filter(filterEntry) : searchEntries;
+    for (const entry of filteredSearchEntries) {
       if (!result.has(entry.path)) result.set(entry.path, entry);
       const segments = entry.path.split("/");
       for (let index = 1; index < segments.length; index++) {
@@ -193,6 +200,8 @@ export default function FileBrowserPanel({
   workspaceMutationId,
   hostFolder = false,
   answersPanelFind = false,
+  filterEntry,
+  focusOnExternalReveal = true,
 }: FileBrowserPanelProps) {
   const selectedPath =
     requestedPath && !hostFolder ? projectEntryPath(requestedPath) : requestedPath;
@@ -226,7 +235,13 @@ export default function FileBrowserPanel({
     messages,
   );
   const { entries, entryKinds, treePaths, directoryPaths, expandableDirectoryPaths } =
-    buildTreeEntries(directoryEntries, pathSearch.entries, pathSearch.isPending, query);
+    buildTreeEntries(
+      directoryEntries,
+      pathSearch.entries,
+      pathSearch.isPending,
+      query,
+      filterEntry,
+    );
   const entryKindsRef = useRef(entryKinds);
   const previousTreePathsRef = useRef<readonly string[] | null>(null);
   const syncingSelectionRef = useRef(false);
@@ -694,14 +709,14 @@ export default function FileBrowserPanel({
     if ("expand" in selectedItem) selectedItem.expand();
     selectedItem.select();
     model.scrollToPath(selectedTreePath, {
-      focus: true,
+      focus: focusOnExternalReveal,
       offset: "center",
     });
     followedRevealRef.current = selectedTreePath;
     queueMicrotask(() => {
       syncingSelectionRef.current = false;
     });
-  }, [entryKinds, model, selectedPath, selectedPathRevealId]);
+  }, [entryKinds, focusOnExternalReveal, model, selectedPath, selectedPathRevealId]);
 
   return (
     <div
