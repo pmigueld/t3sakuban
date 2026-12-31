@@ -6,7 +6,10 @@ import type { RuntimeSubagentStatus } from "@t3tools/client-runtime/state/subage
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { ExecutionEnvironmentPlatformOs } from "@t3tools/contracts/environment";
 import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
-import type { UsageLimitSourceSnapshots } from "@t3tools/contracts/providerUsageLimits";
+import type {
+  ServerProviderUsageWindow,
+  UsageLimitSourceSnapshots,
+} from "@t3tools/contracts/providerUsageLimits";
 import type {
   HostPressureLevel,
   HostResourcesSnapshot,
@@ -14,10 +17,12 @@ import type {
 import type { SakubanThreadRunTelemetry } from "@t3tools/contracts/sakuban";
 import {
   type LimitPace,
+  type LimitPoolWindow,
   paceOf,
   paceRemainingPercent,
   remainingPercent,
   usageLimitDisplayPercent,
+  windowLimitsModel,
 } from "@t3tools/shared/usageLimits";
 import { formatDuration, limitsNotice } from "@t3tools/shared/usageLimitsCopy";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
@@ -100,6 +105,19 @@ function toElapsedStatus(status: string | null | undefined): RuntimeSubagentStat
   }
 }
 
+function windowAppliesToModel(
+  window: ServerProviderUsageWindow | LimitPoolWindow,
+  model: string,
+): boolean {
+  if (!windowLimitsModel(window, model)) return false;
+  if ("members" in window) return true;
+  if (window.modelIds !== undefined && !window.modelIds.includes(model)) return false;
+  if (window.providerIds !== undefined && !window.providerIds.includes(model.split("/")[0] ?? "")) {
+    return false;
+  }
+  return true;
+}
+
 export function SakubanSelectedModelsUsage({
   environmentId,
   workspaceCwd,
@@ -161,8 +179,11 @@ export function SakubanSelectedModelsUsage({
     const limits = resolved?.kind === "instance" ? resolved.limits : undefined;
     const notice = limits ? limitsNotice(limits, m) : null;
     const needsUsageAccess = Boolean(limits?.needsUsageAccess);
-    const windows =
+    const rawWindows =
       resolved?.kind === "pool" ? resolved.windows : notice ? [] : (limits?.windows ?? []);
+    const windows = rawWindows.filter((window) =>
+      windowAppliesToModel(window, item.selection.model),
+    );
     const rows = [
       ...windows.map((window) => ({
         key: `${window.kind}:${window.id}`,
@@ -171,19 +192,24 @@ export function SakubanSelectedModelsUsage({
       })),
       ...quotas,
     ];
+    if (!needsUsageAccess && !notice && rows.length === 0) continue;
 
-    const signature = JSON.stringify([
+    // Stable identity key (excluding live usage percentages) so groups merge only when their
+    // underlying provider/pool/window identities match and focused rows do not remount on updates.
+    const stableKey = JSON.stringify([
       item.selection.instanceId,
       needsUsageAccess,
       notice,
-      rows.map(({ key, window }) => [
+      rows.map(({ key, window, accountLabel }) => [
         key,
-        "members" in window ? window.remainingPercent : window.usedPercent,
-        "members" in window ? null : (window.resetsAt ?? null),
+        accountLabel ?? null,
+        "members" in window
+          ? window.members.map((member) => `${member.account.key}:${member.window.id}`).toSorted()
+          : null,
       ]),
     ]);
 
-    const existing = groupBySignature.get(signature);
+    const existing = groupBySignature.get(stableKey);
     if (existing) {
       if (!existing.modelLabels.includes(item.label)) {
         existing.modelLabels.push(item.label);
@@ -192,7 +218,7 @@ export function SakubanSelectedModelsUsage({
     }
 
     const group = {
-      key: signature,
+      key: stableKey,
       entry: item.entry,
       modelLabels: [item.label],
       needsUsageAccess,
@@ -200,7 +226,7 @@ export function SakubanSelectedModelsUsage({
       rows,
       hasQuotas: quotas.length > 0,
     };
-    groupBySignature.set(signature, group);
+    groupBySignature.set(stableKey, group);
     groups.push(group);
   }
 
@@ -259,7 +285,18 @@ export function SakubanSelectedModelsUsage({
               ) : null}
               {group.rows.map(({ key, window, accountLabel }) => {
                 const pool = "members" in window ? window : null;
-                const left = pool ? pool.remainingPercent : remainingPercent(window);
+                const weeklyMembers =
+                  pool?.kind === "weekly" && pool.columns.length > 1
+                    ? pool.columns.filter((column) => column.window !== null)
+                    : null;
+                let left = pool ? pool.remainingPercent : remainingPercent(window);
+                if (weeklyMembers) {
+                  const used = weeklyMembers.reduce(
+                    (sum, member) => sum + member.window.usedPercent,
+                    0,
+                  );
+                  left = Math.round(100 - used / weeklyMembers.length);
+                }
                 const displayed = usageLimitDisplayPercent(left, showUsed);
                 const pace = pool ? pool.pace : paceOf(window, now);
                 const timeLeft = pool

@@ -85,7 +85,11 @@ export function SakubanAuxPanel({
         panelRef.current = host;
         if (host && previousFocusRef.current === null) {
           const active = host.ownerDocument.activeElement;
-          if (active instanceof HTMLElement && !host.contains(active)) {
+          if (
+            active instanceof HTMLElement &&
+            active !== host.ownerDocument.body &&
+            !host.contains(active)
+          ) {
             previousFocusRef.current = active;
           }
         }

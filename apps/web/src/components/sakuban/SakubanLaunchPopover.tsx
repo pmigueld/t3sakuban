@@ -347,7 +347,7 @@ export function SakubanLaunchPopover({
           </div>
         ) : (
           <DockedPickerContext value={{ modelLabel: inspected?.label ?? "" }}>
-            <div className="flex min-h-0 flex-1 flex-col @md:flex-row">
+            <div className="flex min-h-72 flex-1 flex-col @md:flex-row">
               <div className="flex min-h-48 min-w-0 flex-1 flex-col overflow-hidden">
                 <ModelPickerContent
                   inline
@@ -399,41 +399,7 @@ export function SakubanLaunchPopover({
             </div>
           </DockedPickerContext>
         )}
-      </div>
-
-      <div className="flex shrink-0 flex-col gap-2 border-t border-border/60 px-4 py-3">
-        <div className="flex flex-wrap items-center gap-1.5">
-          <Button
-            ref={startRef}
-            size="xs"
-            disabled={controlsDisabled || selected.length === 0}
-            onClick={handleStart}
-          >
-            <PlayIcon />
-            {launching ? (
-              <T>Starting…</T>
-            ) : selected.length > 1 ? (
-              <T>
-                Start <Var>{selected.length}</Var> runs
-              </T>
-            ) : (
-              <T context="button: start one agent run">Start</T>
-            )}
-          </Button>
-          {compiled ? (
-            <Button
-              size="xs"
-              variant="ghost"
-              disabled={launching || saving}
-              onClick={() => onOpenComposer(compiled.text)}
-            >
-              <SquarePenIcon />
-              <T>Open in composer</T>
-            </Button>
-          ) : null}
-        </div>
-
-        <div className="flex max-h-[min(22rem,42vh)] flex-col gap-2.5 divide-y divide-border/50 overflow-y-auto border-t border-border/60 pt-2.5 empty:hidden [&>*:not(:first-child)]:pt-2.5">
+        <div className="flex shrink-0 flex-col gap-2.5 divide-y divide-border/50 border-t border-border/60 px-4 py-3 empty:hidden [&>*:not(:first-child)]:pt-2.5">
           <SakubanSelectedModelsUsage
             environmentId={environmentId}
             workspaceCwd={project.workspaceRoot}
@@ -441,6 +407,37 @@ export function SakubanLaunchPopover({
           />
           <SakubanHostResourceSummary environmentId={environmentId} />
         </div>
+      </div>
+
+      <div className="flex shrink-0 flex-wrap items-center gap-1.5 border-t border-border/60 px-4 py-3">
+        <Button
+          ref={startRef}
+          size="xs"
+          disabled={controlsDisabled || selected.length === 0}
+          onClick={handleStart}
+        >
+          <PlayIcon />
+          {launching ? (
+            <T>Starting…</T>
+          ) : selected.length > 1 ? (
+            <T>
+              Start <Var>{selected.length}</Var> runs
+            </T>
+          ) : (
+            <T context="button: start one agent run">Start</T>
+          )}
+        </Button>
+        {compiled ? (
+          <Button
+            size="xs"
+            variant="ghost"
+            disabled={launching || saving}
+            onClick={() => onOpenComposer(compiled.text)}
+          >
+            <SquarePenIcon />
+            <T>Open in composer</T>
+          </Button>
+        ) : null}
       </div>
     </div>
   );

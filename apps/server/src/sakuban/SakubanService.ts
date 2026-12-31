@@ -545,6 +545,8 @@ const make = Effect.gen(function* () {
 
       for (const tracked of trackedSet) {
         if (currentRepoPaths.has(tracked)) continue;
+        // Workspace snapshots only include Markdown chapters; leave tracked assets untouched.
+        if (!tracked.toLowerCase().endsWith(".md")) continue;
         const removed = yield* runGit(
           workspaceRoot,
           ["update-index", "--force-remove", "--", tracked],

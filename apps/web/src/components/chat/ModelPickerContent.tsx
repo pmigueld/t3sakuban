@@ -1043,15 +1043,15 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
       );
       return;
     }
-    if (props.inline) {
-      return;
-    }
     const jumpIndex = modelPickerJumpIndexFromCommand(command ?? "");
     if (jumpIndex === null) {
       return;
     }
     event.preventDefault();
     event.stopPropagation();
+    if (props.inline) {
+      return;
+    }
 
     const targetModelKey = modelJumpModelKeys[jumpIndex];
     if (!targetModelKey) {

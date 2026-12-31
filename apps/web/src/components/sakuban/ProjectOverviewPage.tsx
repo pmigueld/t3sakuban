@@ -203,7 +203,10 @@ export function ProjectOverviewPage() {
     readonly ref: string;
   } | null>(null);
   const [auxPanelState, setAuxPanelState] = useState<SakubanAuxPanelState | null>(null);
-  const [checkpointDraft, setCheckpointDraft] = useState("");
+  const [checkpointDrafts, setCheckpointDrafts] = useState<Readonly<Record<string, string>>>({});
+  const checkpointDraft = checkpointDrafts[scopeKey] ?? "";
+  const setCheckpointDraft = (next: string) =>
+    setCheckpointDrafts((prev) => ({ ...prev, [scopeKey]: next }));
   const isNarrowOverlay = useMediaQuery("max-lg");
   const viewModeKey = `${scopeKey}:${activeView}:${boardMode}`;
   const [prevViewModeKey, setPrevViewModeKey] = useState(viewModeKey);
