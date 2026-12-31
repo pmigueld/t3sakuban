@@ -373,6 +373,13 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
   searchInputRef: RefObject<HTMLInputElement | null>;
   /** Sits beside an effort column: fills the shared row, and stacks above it on narrow screens. */
   docked?: boolean;
+  inline?: boolean;
+  inspectedModelKey?: string | null | undefined;
+  modelEffortLabels?: ReadonlyMap<string, string> | undefined;
+  focusInstanceSignal?:
+    | { readonly instanceId: ProviderInstanceId; readonly seq: number }
+    | null
+    | undefined;
   /** Right at the end of the search text moves into the popup's effort column. */
   onFocusEffort?: () => void;
   /** Closes the list column, inside the popup's fixed height. */
@@ -398,7 +405,10 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
   const pickerContentRef = useRef<HTMLDivElement>(null);
   const view = useOwnerWindow();
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- publishes this picker's mount to global keydown handlers
-  useLayoutEffect(() => registerModelPickerContent(view.document), [view]);
+  useLayoutEffect(() => {
+    if (props.inline) return;
+    return registerModelPickerContent(view.document);
+  }, [props.inline, view]);
   const highlightedModelKeyRef = useRef<string | null>(null);
   const { favorites } = useEnvironmentModelPreferences(props.environmentId);
   const activeEntry = props.instanceEntries.find(
@@ -472,6 +482,12 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
       return hasPickableFavorite ? "favorites" : props.activeInstanceId;
     },
   );
+  const [prevFocusSeq, setPrevFocusSeq] = useState(props.focusInstanceSignal?.seq ?? 0);
+  if (props.focusInstanceSignal && props.focusInstanceSignal.seq !== prevFocusSeq) {
+    setPrevFocusSeq(props.focusInstanceSignal.seq);
+    setSearchQuery("");
+    setSelectedInstanceId(props.focusInstanceSignal.instanceId);
+  }
   const { scanning: workspaceModelsScanning } = useProviderWorkspaceSnapshotRefresh({
     environmentId: props.environmentId,
     gitCwd: props.workspaceCwd ?? null,
@@ -921,9 +937,14 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
     activeModelKey,
     selectedModelKeySet,
     multiSelect: props.multiSelect ?? false,
+    inspectedModelKey: props.inspectedModelKey ?? null,
+    modelEffortLabels: props.modelEffortLabels,
   };
 
   const onWindowKeyDown = (event: globalThis.KeyboardEvent) => {
+    if (props.inline && !pickerContentRef.current?.contains(event.target as Node)) {
+      return;
+    }
     if (
       event.defaultPrevented ||
       event.repeat ||
@@ -996,12 +1017,17 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
       <div
         ref={pickerContentRef}
         className={cn(
-          "relative flex w-screen max-w-90 flex-row overflow-hidden",
-          props.docked ? "max-sm:h-56 max-sm:w-full max-sm:max-w-none" : "max-h-86.5",
+          "relative flex flex-row overflow-hidden",
+          props.inline
+            ? "min-h-0 flex-1 w-full"
+            : cn(
+                "w-screen max-w-90",
+                props.docked ? "max-sm:h-56 max-sm:w-full max-sm:max-w-none" : "max-h-86.5",
+              ),
         )}
         // Docked, the popup sets the height; a minimum here would overflow short windows.
         style={
-          props.docked
+          props.docked || props.inline
             ? undefined
             : isSearching
               ? { height: searchHeight }
@@ -1123,6 +1149,10 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
                 if (e.key === "Escape") {
                   e.preventDefault();
                   e.stopPropagation();
+                  if (props.inline && searchQuery.length > 0) {
+                    setSearchQuery("");
+                    return;
+                  }
                   onRequestClose?.();
                   return;
                 }
@@ -1266,6 +1296,10 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
                 }
                 const disabledReason =
                   getModelDisabledReason?.(model.instanceId, model.slug) ?? null;
+                const isSelected =
+                  selectedModelKeys !== undefined
+                    ? selectedModelKeySet.has(modelKey)
+                    : modelKey === activeModelKey;
                 return (
                   <ModelListRow
                     key={modelKey}
@@ -1286,11 +1320,19 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
                     acpRegistryAgentId={model.acpRegistryAgentId}
                     acpRegistryIconUrl={model.acpRegistryIconUrl}
                     isFavorite={favoritesSet.has(providerModelKey(model.instanceId, model.slug))}
-                    isSelected={
-                      selectedModelKeys !== undefined
-                        ? selectedModelKeySet.has(modelKey)
-                        : modelKey === activeModelKey
-                    }
+                    isSelected={isSelected}
+                    isInspected={Boolean(
+                      props.multiSelect && isSelected && props.inspectedModelKey === modelKey,
+                    )}
+                    effortLabel={props.modelEffortLabels?.get(modelKey) ?? null}
+                    {...(props.onInspectModel
+                      ? {
+                          onInspect: () => {
+                            props.onInspectModel?.(model.instanceId, model.slug);
+                            view.requestAnimationFrame(() => props.onFocusEffort?.());
+                          },
+                        }
+                      : {})}
                     multiSelect={props.multiSelect ?? false}
                     favoriteStarOnHover={selectedInstanceId === "favorites" && !isSearching}
                     showInstanceBadge={badgedInstanceIds.has(model.instanceId)}

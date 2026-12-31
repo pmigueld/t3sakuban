@@ -103,6 +103,8 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
   selectedModels?: ReadonlyArray<{ instanceId: ProviderInstanceId; model: string }>;
   onToggleModel?: (instanceId: ProviderInstanceId, model: string) => void;
   onInspectModel?: (instanceId: ProviderInstanceId, model: string) => void;
+  inspectedModelKey?: string | null | undefined;
+  modelEffortLabels?: ReadonlyMap<string, string> | undefined;
   multiSelect?: boolean;
   lockedProvider: ProviderDriverKind | null;
   lockedContinuationGroupKey?: string | null;
@@ -330,6 +332,12 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
           }
         : {})}
       {...(props.onInspectModel ? { onInspectModel: props.onInspectModel } : {})}
+      {...(props.inspectedModelKey !== undefined
+        ? { inspectedModelKey: props.inspectedModelKey }
+        : {})}
+      {...(props.modelEffortLabels !== undefined
+        ? { modelEffortLabels: props.modelEffortLabels }
+        : {})}
       {...(props.multiSelect ? { multiSelect: true } : {})}
       lockedProvider={props.lockedProvider}
       lockedContinuationGroupKey={props.lockedContinuationGroupKey ?? null}

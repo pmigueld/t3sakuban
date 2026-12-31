@@ -62,14 +62,15 @@ import * as Atom from "effect/reactivity/Atom";
 import * as Schema from "effect/Schema";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
 import { GeminiOverviewHub } from "./GeminiOverviewHub";
+import { SakubanAuxPanel } from "./SakubanAuxPanel";
 import { SakubanCardFooter } from "./SakubanCardFooter";
 import { SakubanCheckoutPicker } from "./SakubanCheckoutPicker";
 import { SakubanColumnsCanvas } from "./SakubanColumnsCanvas";
 import { SakubanCompareView } from "./SakubanCompareView";
 import {
-  SakubanHistorySheet,
-  SakubanProposalsSheet,
-  SakubanSpecChangeSheet,
+  SakubanHistoryPanel,
+  SakubanProposalsPanel,
+  SakubanSpecChangePanel,
 } from "./SakubanDialogs";
 import { SakubanDocumentView } from "./SakubanDocumentView";
 import { SakubanEmptySpecCard } from "./SakubanEmptySpecCard";
@@ -83,6 +84,11 @@ import { useSakubanWorkspace } from "./useSakubanWorkspace";
 
 type SakubanPageView = "overview" | "board";
 type SakubanBoardMode = "columns" | "document" | "compare";
+type SakubanAuxPanelState =
+  | { readonly kind: "run"; readonly scopeKey: string }
+  | { readonly kind: "spec-diff"; readonly scopeKey: string; readonly threadId: ThreadId }
+  | { readonly kind: "proposals"; readonly scopeKey: string; readonly threadId: ThreadId }
+  | { readonly kind: "history"; readonly scopeKey: string };
 
 const NO_PROJECT_THREADS_ATOM = Atom.make<ReadonlyArray<EnvironmentThreadShell>>([]).pipe(
   Atom.withLabel("sakuban:no-project-threads"),
@@ -175,10 +181,7 @@ export function ProjectOverviewPage() {
     readonly scopeKey: string;
     readonly ref: string;
   } | null>(null);
-  const [runOpenState, setRunOpenState] = useState<{
-    readonly scopeKey: string;
-    readonly open: boolean;
-  }>({ scopeKey: "", open: false });
+  const [auxPanelState, setAuxPanelState] = useState<SakubanAuxPanelState | null>(null);
   const [launchingTarget, setLaunchingTarget] = useState<{
     readonly scopeKey: string;
     readonly sectionRef: string;
@@ -187,10 +190,6 @@ export function ProjectOverviewPage() {
   const [scope, setScope] = useState<RunScope>("slice");
   const [revealKey, setRevealKey] = useState(0);
   const [treeSyncId, setTreeSyncId] = useState(0);
-  const [historyOpen, setHistoryOpen] = useState(false);
-  const [proposalsThreadId, setProposalsThreadId] = useState<ThreadId | null>(null);
-  const [specDiffThreadId, setSpecDiffThreadId] = useState<ThreadId | null>(null);
-  const [specDiffOpen, setSpecDiffOpen] = useState(false);
   const [compareThreadIds, setCompareThreadIds] = useState<ReadonlyArray<ThreadId> | null>(null);
   const [pendingDiscardAction, setPendingDiscardAction] = useState<(() => void) | null>(null);
   const [isEditorDirty, setIsEditorDirty] = useState(false);
@@ -223,16 +222,35 @@ export function ProjectOverviewPage() {
   const discardDialogOpenRef = useRef(false);
   const isOnBoardRef = useRef(activeView === "board");
 
+  const restoreBoardFocus = () => {
+    requestAnimationFrame(() => {
+      const active = document.activeElement;
+      if (
+        active === null ||
+        active === document.body ||
+        active.closest('[data-sakuban="aux-panel"]') !== null
+      ) {
+        const target =
+          document.querySelector<HTMLElement>('[data-sakuban="canvas-frame"]') ??
+          document.querySelector<HTMLElement>('[data-sakuban="document"]');
+        target?.focus({ preventScroll: true });
+      }
+    });
+  };
+
+  const closeAuxPanel = () => {
+    launchSessionRef.current += 1;
+    setAuxPanelState(null);
+    restoreBoardFocus();
+  };
+
   const setRunOpen = (next: boolean | ((prev: boolean) => boolean)) => {
     launchSessionRef.current += 1;
-    if (typeof next === "function") {
-      setRunOpenState((prev) => {
-        const current = prev.scopeKey === scopeKey && prev.open;
-        return { scopeKey, open: next(current) };
-      });
-    } else {
-      setRunOpenState({ scopeKey, open: next });
-    }
+    setAuxPanelState((prev) => {
+      const current = prev !== null && prev.scopeKey === scopeKey && prev.kind === "run";
+      const shouldOpen = typeof next === "function" ? next(current) : next;
+      return shouldOpen ? { kind: "run", scopeKey } : null;
+    });
   };
 
   useBlocker({
@@ -274,9 +292,11 @@ export function ProjectOverviewPage() {
       ? (resolveStoredRef(workspace, rawSelectedRef) ?? workspace.sections[0] ?? null)
       : (workspace?.sections[0] ?? null);
   const effectiveSelectedRef = selectedSection?.ref ?? null;
+  const activeAuxPanel =
+    auxPanelState !== null && auxPanelState.scopeKey === scopeKey ? auxPanelState : null;
   const runOpen =
-    runOpenState.scopeKey === scopeKey &&
-    runOpenState.open &&
+    activeAuxPanel?.kind === "run" &&
+    activeView === "board" &&
     boardMode === "columns" &&
     selectedSection !== null;
   const selectionSettled = localRef === null || localRef === urlRef;
@@ -303,8 +323,8 @@ export function ProjectOverviewPage() {
       : null;
 
   const specDiffThread =
-    specDiffThreadId !== null
-      ? (projectThreads.find((t) => t.id === specDiffThreadId) ?? null)
+    activeAuxPanel?.kind === "spec-diff"
+      ? (projectThreads.find((t) => t.id === activeAuxPanel.threadId) ?? null)
       : null;
 
   const liveProjectThreads = projectThreads.filter((t) => t.archivedAt === null);
@@ -374,7 +394,7 @@ export function ProjectOverviewPage() {
       editingBaseHashRef.current = chapter?.hash ?? null;
       editorDirtyRef.current = false;
       setIsEditorDirty(false);
-      setRunOpen(false);
+      closeAuxPanel();
       setSelectedChapterState(null);
       setLocalSelection({ scopeKey, urlRef, ref: nextRef });
       setEditingRef(nextRef);
@@ -405,7 +425,7 @@ export function ProjectOverviewPage() {
 
   const handleSwitchView = (nextView: SakubanPageView) => {
     guardDirty(() => {
-      setRunOpen(false);
+      closeAuxPanel();
       if (nextView === "overview") {
         updateSearch({ view: "overview", mode: undefined });
       } else {
@@ -416,7 +436,7 @@ export function ProjectOverviewPage() {
 
   const handleSwitchBoardMode = (nextMode: SakubanBoardMode) => {
     guardDirty(() => {
-      setRunOpen(false);
+      closeAuxPanel();
       updateSearch({ view: "board", mode: nextMode }, { replace: true });
     });
   };
@@ -461,7 +481,7 @@ export function ProjectOverviewPage() {
 
   const handleSelectChapter = (chapterKey: string) => {
     const selectChapter = () => {
-      setRunOpen(false);
+      closeAuxPanel();
       setSelectedChapterState({ scopeKey, chapterKey });
       setRevealKey((prev) => prev + 1);
     };
@@ -478,8 +498,18 @@ export function ProjectOverviewPage() {
   };
 
   const handleOpenSpecChanges = (threadId: ThreadId) => {
-    setSpecDiffThreadId(threadId);
-    setSpecDiffOpen(true);
+    launchSessionRef.current += 1;
+    setAuxPanelState({ kind: "spec-diff", scopeKey, threadId });
+  };
+
+  const handleOpenProposals = (threadId: ThreadId) => {
+    launchSessionRef.current += 1;
+    setAuxPanelState({ kind: "proposals", scopeKey, threadId });
+  };
+
+  const handleOpenHistory = () => {
+    launchSessionRef.current += 1;
+    setAuxPanelState({ kind: "history", scopeKey });
   };
 
   const handleRerunFromSpecDiff = (sectionRef: string, runScope: RunScope) => {
@@ -495,7 +525,7 @@ export function ProjectOverviewPage() {
   };
 
   const handleOpenBoard = (sectionRef?: string) => {
-    setRunOpen(false);
+    closeAuxPanel();
     setCompareThreadIds(null);
     updateSearch({
       view: "board",
@@ -506,7 +536,7 @@ export function ProjectOverviewPage() {
 
   const handleOpenCompare = (sectionRef: string, threadIds?: ReadonlyArray<ThreadId>) => {
     guardDirty(() => {
-      setRunOpen(false);
+      closeAuxPanel();
       setCompareThreadIds(threadIds && threadIds.length >= 2 ? threadIds : null);
       updateSearch({
         view: "board",
@@ -519,7 +549,7 @@ export function ProjectOverviewPage() {
   const handleOpenThread = (threadId: ThreadId) => {
     if (!environmentId) return;
     guardDirty(() => {
-      setRunOpen(false);
+      closeAuxPanel();
       if (!sidebar.isMobile) sidebar.setOpen(true, { persist: false });
       void navigate({
         to: "/$environmentId/$threadId",
@@ -530,7 +560,7 @@ export function ProjectOverviewPage() {
 
   const handleSelectCheckout = (nextEnv: EnvironmentId, nextProject: ProjectId) => {
     guardDirty(() => {
-      setRunOpen(false);
+      closeAuxPanel();
       updateSearch({ env: nextEnv, project: nextProject });
     });
   };
@@ -538,7 +568,7 @@ export function ProjectOverviewPage() {
   const handleCreateNewThread = () => {
     if (!environmentId || !projectId) return;
     guardDirty(() => {
-      setRunOpen(false);
+      closeAuxPanel();
       if (!sidebar.isMobile) sidebar.setOpen(true, { persist: false });
       void handleNewThread(scopeProjectRef(environmentId, projectId));
     });
@@ -573,7 +603,7 @@ export function ProjectOverviewPage() {
   const handleOpenComposerFromLaunch = (compiledText: string) => {
     if (!environmentId || !projectId) return;
     guardDirty(() => {
-      setRunOpen(false);
+      closeAuxPanel();
       if (!sidebar.isMobile) sidebar.setOpen(true, { persist: false });
       void handleNewThread(scopeProjectRef(environmentId, projectId), {
         prompt: compiledText,
@@ -585,7 +615,7 @@ export function ProjectOverviewPage() {
 
   const handleOpenSettings = () => {
     guardDirty(() => {
-      setRunOpen(false);
+      closeAuxPanel();
       void navigate({
         to: "/settings/projects",
         search: { project: projectKey },
@@ -595,20 +625,28 @@ export function ProjectOverviewPage() {
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- binds board-level R (Run), Escape, and Cmd+Z / Cmd+Shift+Z keyboard shortcuts
   useEffect(() => {
-    if (activeView !== "board" || boardMode === "compare") return;
+    const onBoard = activeView === "board" && boardMode !== "compare";
+    if (!onBoard && activeAuxPanel === null) return;
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.defaultPrevented) return;
       if (event.key === "Escape") {
-        if (runOpen) {
-          if (isModelPickerOpen(document)) return;
+        if (activeAuxPanel !== null) {
+          if (
+            isModelPickerOpen(document) ||
+            document.querySelector('[role="dialog"], [role="alertdialog"], [role="menu"]') !== null
+          ) {
+            return;
+          }
           event.preventDefault();
-          setRunOpen(false);
-        } else if (editingRef !== null) {
+          closeAuxPanel();
+        } else if (onBoard && editingRef !== null) {
           event.preventDefault();
           guardDirty(handleCancelEdit);
         }
         return;
       }
+
+      if (!onBoard) return;
 
       if ((event.metaKey || event.ctrlKey) && !event.altKey && event.key.toLowerCase() === "z") {
         if (!canWrite || isEditableTarget(event.target)) return;
@@ -637,17 +675,18 @@ export function ProjectOverviewPage() {
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
   }, [
+    activeAuxPanel,
     activeView,
     boardMode,
     canLaunch,
     canWrite,
+    closeAuxPanel,
     controller,
     editingRef,
     effectiveSelectedRef,
     guardDirty,
     handleCancelEdit,
     handleSelectSection,
-    runOpen,
     setRunOpen,
   ]);
 
@@ -686,6 +725,88 @@ export function ProjectOverviewPage() {
       ? selectedThreads.filter((t) => compareThreadIds.includes(t.id))
       : selectedThreads;
   const effectiveCompareThreads = compareThreads.length >= 2 ? compareThreads : selectedThreads;
+  const specRevisionKey = controller.files.map((f) => `${f.path}:${f.hash}`).join("|");
+
+  let auxPanelContent = null;
+  let auxPanelAriaLabel = "";
+  if (activeAuxPanel !== null) {
+    if (
+      activeAuxPanel.kind === "run" &&
+      runOpen &&
+      selectedSection &&
+      environmentId &&
+      activeProject &&
+      workspace
+    ) {
+      auxPanelAriaLabel = gt`Run section`;
+      auxPanelContent = (
+        <SakubanLaunchPopover
+          environmentId={environmentId}
+          project={activeProject}
+          workspace={workspace}
+          specDir={controller.specDir}
+          saving={controller.saving}
+          launching={launching}
+          launchingSectionTitle={
+            launchingTarget?.scopeKey === scopeKey ? launchingTarget.sectionTitle : null
+          }
+          section={selectedSection}
+          scope={scope}
+          onScopeChange={setScope}
+          onStart={(input) => void handleStartLaunch(input)}
+          onOpenComposer={handleOpenComposerFromLaunch}
+          onClose={closeAuxPanel}
+        />
+      );
+    } else if (
+      activeAuxPanel.kind === "spec-diff" &&
+      specDiffThread !== null &&
+      environmentId &&
+      projectId
+    ) {
+      auxPanelAriaLabel = gt`Spec changes`;
+      auxPanelContent = (
+        <SakubanSpecChangePanel
+          environmentId={environmentId}
+          projectId={projectId}
+          thread={specDiffThread}
+          specRevisionKey={specRevisionKey}
+          canLaunch={canLaunch}
+          onOpenThread={handleOpenThread}
+          onSelectSection={(ref) => handleOpenBoard(ref)}
+          onRerunSection={handleRerunFromSpecDiff}
+          onClose={closeAuxPanel}
+        />
+      );
+    } else if (activeAuxPanel.kind === "proposals" && environmentId && projectId) {
+      auxPanelAriaLabel = gt`Spec proposals`;
+      auxPanelContent = (
+        <SakubanProposalsPanel
+          environmentId={environmentId}
+          section={selectedSection}
+          threads={selectedActiveThreads}
+          selectedThreadId={activeAuxPanel.threadId}
+          onSelectThread={handleOpenProposals}
+          currentFiles={controller.files}
+          onApplied={controller.refresh}
+          onClose={closeAuxPanel}
+        />
+      );
+    } else if (activeAuxPanel.kind === "history" && environmentId && projectId) {
+      auxPanelAriaLabel = gt`Spec history`;
+      auxPanelContent = (
+        <SakubanHistoryPanel
+          environmentId={environmentId}
+          projectId={projectId}
+          section={selectedSection}
+          gitBranch={gitBranch}
+          dirtySpecFiles={controller.dirtySpecFiles}
+          onCheckpoint={controller.checkpoint}
+          onClose={closeAuxPanel}
+        />
+      );
+    }
+  }
 
   return (
     <SidebarInset className="flex h-full min-h-0 flex-col">
@@ -759,349 +880,327 @@ export function ProjectOverviewPage() {
         </div>
       </WorkspacePageHeader>
 
-      <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
-        {!activeProject ? (
-          <div className="flex h-full items-center justify-center p-8 text-sm text-muted-foreground">
-            <T>Project not found.</T>
-          </div>
-        ) : activeView === "overview" ? (
-          overview ? (
-            <div className="min-h-0 flex-1 overflow-y-auto">
-              <GeminiOverviewHub
-                projectTitle={resolved.displayName}
-                gitBranch={gitBranch}
-                dirtySpecCount={controller.dirtySpecFiles.length}
-                overview={overview}
-                workspace={workspace}
-                threadsBySection={threadsBySection}
-                specPending={controller.isPending}
-                specError={controller.error}
-                canWrite={canWrite}
-                onRefreshSpec={controller.refresh}
-                onOpenBoard={handleOpenBoard}
-                onOpenThread={handleOpenThread}
-                onOpenCompare={handleOpenCompare}
-                onOpenSpecChanges={handleOpenSpecChanges}
-              />
+      <div className="relative flex min-h-0 flex-1 overflow-hidden">
+        <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+          {!activeProject ? (
+            <div className="flex h-full items-center justify-center p-8 text-sm text-muted-foreground">
+              <T>Project not found.</T>
             </div>
-          ) : null
-        ) : controller.isPending && !workspace ? (
-          <div className="flex h-full items-center justify-center p-8 text-sm text-muted-foreground">
-            <T>Loading project spec…</T>
-          </div>
-        ) : controller.error && !workspace ? (
-          <div className="flex h-full flex-col items-center justify-center gap-3 p-8 text-center">
-            <p className="max-w-md text-sm text-destructive">{controller.error}</p>
-            <Button variant="outline" size="sm" onClick={controller.refresh}>
-              <T>Retry</T>
-            </Button>
-          </div>
-        ) : !workspace || workspace.chapters.length === 0 ? (
-          <SakubanEmptySpecCard
-            specDir={controller.specDir}
-            saving={controller.saving}
-            canWrite={canWrite}
-            onCreateFirstChapter={async (title, body) => {
-              if (!canWrite) return;
-              const ref = await controller.createFirstChapter(title, body);
-              if (ref && isOnBoardRef.current) handleSelectSection(ref);
-            }}
-          />
-        ) : (
-          <>
-            <div className="flex shrink-0 flex-wrap items-center justify-between gap-x-3 gap-y-1.5 border-b border-border/60 bg-background/80 px-4 py-1.5 md:grid md:grid-cols-[1fr_auto_1fr]">
-              <div className="flex items-center gap-2">
-                {boardMode === "compare" ? (
-                  <Button
-                    size="xs"
-                    variant="ghost"
-                    onClick={() => handleSwitchBoardMode("columns")}
-                  >
-                    <ArrowLeftIcon />
-                    <T>Back to board</T>
-                  </Button>
-                ) : (
-                  <>
-                    <SharedTooltipTrigger
-                      render={
-                        <Button
-                          size="icon-xs"
-                          variant={showSpecBrowser ? "secondary" : "ghost"}
-                          aria-pressed={showSpecBrowser}
-                          aria-label={showSpecBrowser ? gt`Hide spec files` : gt`Show spec files`}
-                          onClick={toggleSpecBrowser}
-                        />
-                      }
-                      label={showSpecBrowser ? gt`Hide spec files` : gt`Show spec files`}
-                    >
-                      <FolderTreeIcon />
-                    </SharedTooltipTrigger>
-                    <div className="inline-flex items-center rounded-md border border-border/70 bg-muted/40 p-0.5 text-xs">
-                      <button
-                        type="button"
-                        onClick={() => handleSwitchBoardMode("columns")}
-                        className={`inline-flex items-center gap-1 rounded px-2 py-0.5 font-medium transition-colors focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring ${
-                          boardMode === "columns"
-                            ? "bg-background text-foreground shadow-xs"
-                            : "text-muted-foreground hover:text-foreground"
-                        }`}
-                      >
-                        <Columns3Icon className="size-3.5" />
-                        <T>Columns</T>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => handleSwitchBoardMode("document")}
-                        className={`inline-flex items-center gap-1 rounded px-2 py-0.5 font-medium transition-colors focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring ${
-                          boardMode === "document"
-                            ? "bg-background text-foreground shadow-xs"
-                            : "text-muted-foreground hover:text-foreground"
-                        }`}
-                      >
-                        <FileTextIcon className="size-3.5" />
-                        <T>Document</T>
-                      </button>
-                    </div>
-                  </>
-                )}
-              </div>
-
-              <div className="flex min-w-0 items-center justify-center gap-1.5">
-                {boardMode !== "compare" ? (
-                  <>
-                    <SakubanSearchInput
-                      workspace={workspace}
-                      selectedRef={effectiveSelectedRef}
-                      onSelectSection={handleSearchSelectSection}
-                      onCloseFocus={() => setRevealKey((prev) => prev + 1)}
-                    />
-                    <Button
-                      size="icon-xs"
-                      variant="ghost"
-                      aria-label={isMac ? gt`Undo (⌘Z)` : gt`Undo (Ctrl+Z)`}
-                      disabled={!canWrite || !controller.canUndo || controller.saving}
-                      onClick={() => {
-                        void controller.undo().then((ref) => {
-                          if (ref && isOnBoardRef.current) handleSelectSection(ref);
-                        });
-                      }}
-                    >
-                      <Undo2Icon />
-                    </Button>
-                    <Button
-                      size="icon-xs"
-                      variant="ghost"
-                      aria-label={isMac ? gt`Redo (⌘⇧Z)` : gt`Redo (Ctrl+Shift+Z)`}
-                      disabled={!canWrite || !controller.canRedo || controller.saving}
-                      onClick={() => {
-                        void controller.redo().then((ref) => {
-                          if (ref && isOnBoardRef.current) handleSelectSection(ref);
-                        });
-                      }}
-                    >
-                      <Redo2Icon />
-                    </Button>
-                  </>
-                ) : null}
-              </div>
-
-              <div className="flex items-center justify-end">
-                {gitBranch || controller.dirtySpecFiles.length > 0 ? (
-                  <button
-                    type="button"
-                    onClick={() => setHistoryOpen(true)}
-                    className="inline-flex flex-wrap items-center gap-1.5 rounded-md border border-border/70 bg-muted/40 px-2 py-0.5 text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring md:flex-nowrap md:whitespace-nowrap"
-                  >
-                    {gitBranch ? (
-                      <span
-                        dir="ltr"
-                        className="inline-flex items-center gap-1 font-mono break-all md:break-normal md:whitespace-nowrap"
-                      >
-                        <GitBranchIcon className="size-3 shrink-0" />
-                        {gitBranch}
-                      </span>
-                    ) : null}
-                    {controller.dirtySpecFiles.length > 0 ? (
-                      <Badge size="sm" variant="warning">
-                        +<Var>{controller.dirtySpecFiles.length}</Var>
-                      </Badge>
-                    ) : null}
-                  </button>
-                ) : null}
-              </div>
-            </div>
-
-            {boardMode === "compare" && selectedSection && environmentId && projectId ? (
-              <div className="min-h-0 flex-1 overflow-hidden">
-                <SakubanCompareView
-                  environmentId={environmentId}
-                  projectId={projectId}
+          ) : activeView === "overview" ? (
+            overview ? (
+              <div className="min-h-0 flex-1 overflow-y-auto">
+                <GeminiOverviewHub
+                  projectTitle={resolved.displayName}
+                  gitBranch={gitBranch}
+                  dirtySpecCount={controller.dirtySpecFiles.length}
+                  overview={overview}
                   workspace={workspace}
-                  files={controller.files}
-                  section={selectedSection}
-                  threads={effectiveCompareThreads}
+                  threadsBySection={threadsBySection}
+                  specPending={controller.isPending}
+                  specError={controller.error}
+                  canWrite={canWrite}
+                  onRefreshSpec={controller.refresh}
+                  onOpenBoard={handleOpenBoard}
                   onOpenThread={handleOpenThread}
-                  onSelectSection={handleSelectSection}
-                  onProposalApplied={controller.refresh}
+                  onOpenCompare={handleOpenCompare}
                   onOpenSpecChanges={handleOpenSpecChanges}
                 />
               </div>
-            ) : (
-              <div className="flex min-h-0 flex-1 overflow-hidden">
-                {showSpecBrowser && environmentId !== null ? (
-                  <SakubanSpecBrowser
+            ) : null
+          ) : controller.isPending && !workspace ? (
+            <div className="flex h-full items-center justify-center p-8 text-sm text-muted-foreground">
+              <T>Loading project spec…</T>
+            </div>
+          ) : controller.error && !workspace ? (
+            <div className="flex h-full flex-col items-center justify-center gap-3 p-8 text-center">
+              <p className="max-w-md text-sm text-destructive">{controller.error}</p>
+              <Button variant="outline" size="sm" onClick={controller.refresh}>
+                <T>Retry</T>
+              </Button>
+            </div>
+          ) : !workspace || workspace.chapters.length === 0 ? (
+            <SakubanEmptySpecCard
+              specDir={controller.specDir}
+              saving={controller.saving}
+              canWrite={canWrite}
+              onCreateFirstChapter={async (title, body) => {
+                if (!canWrite) return;
+                const ref = await controller.createFirstChapter(title, body);
+                if (ref && isOnBoardRef.current) handleSelectSection(ref);
+              }}
+            />
+          ) : (
+            <>
+              <div className="flex shrink-0 flex-wrap items-center justify-between gap-x-3 gap-y-1.5 border-b border-border/60 bg-background/80 px-4 py-1.5 md:grid md:grid-cols-[1fr_auto_1fr]">
+                <div className="flex items-center gap-2">
+                  {boardMode === "compare" ? (
+                    <Button
+                      size="xs"
+                      variant="ghost"
+                      onClick={() => handleSwitchBoardMode("columns")}
+                    >
+                      <ArrowLeftIcon />
+                      <T>Back to board</T>
+                    </Button>
+                  ) : (
+                    <>
+                      <SharedTooltipTrigger
+                        render={
+                          <Button
+                            size="icon-xs"
+                            variant={showSpecBrowser ? "secondary" : "ghost"}
+                            aria-pressed={showSpecBrowser}
+                            aria-label={showSpecBrowser ? gt`Hide spec files` : gt`Show spec files`}
+                            onClick={toggleSpecBrowser}
+                          />
+                        }
+                        label={showSpecBrowser ? gt`Hide spec files` : gt`Show spec files`}
+                      >
+                        <FolderTreeIcon />
+                      </SharedTooltipTrigger>
+                      <div className="inline-flex items-center rounded-md border border-border/70 bg-muted/40 p-0.5 text-xs">
+                        <button
+                          type="button"
+                          onClick={() => handleSwitchBoardMode("columns")}
+                          className={`inline-flex items-center gap-1 rounded px-2 py-0.5 font-medium transition-colors focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring ${
+                            boardMode === "columns"
+                              ? "bg-background text-foreground shadow-xs"
+                              : "text-muted-foreground hover:text-foreground"
+                          }`}
+                        >
+                          <Columns3Icon className="size-3.5" />
+                          <T>Columns</T>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleSwitchBoardMode("document")}
+                          className={`inline-flex items-center gap-1 rounded px-2 py-0.5 font-medium transition-colors focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring ${
+                            boardMode === "document"
+                              ? "bg-background text-foreground shadow-xs"
+                              : "text-muted-foreground hover:text-foreground"
+                          }`}
+                        >
+                          <FileTextIcon className="size-3.5" />
+                          <T>Document</T>
+                        </button>
+                      </div>
+                    </>
+                  )}
+                </div>
+
+                <div className="flex min-w-0 items-center justify-center gap-1.5">
+                  {boardMode !== "compare" ? (
+                    <>
+                      <SakubanSearchInput
+                        workspace={workspace}
+                        selectedRef={effectiveSelectedRef}
+                        onSelectSection={handleSearchSelectSection}
+                        onCloseFocus={() => setRevealKey((prev) => prev + 1)}
+                      />
+                      <Button
+                        size="icon-xs"
+                        variant="ghost"
+                        aria-label={isMac ? gt`Undo (⌘Z)` : gt`Undo (Ctrl+Z)`}
+                        disabled={!canWrite || !controller.canUndo || controller.saving}
+                        onClick={() => {
+                          void controller.undo().then((ref) => {
+                            if (ref && isOnBoardRef.current) handleSelectSection(ref);
+                          });
+                        }}
+                      >
+                        <Undo2Icon />
+                      </Button>
+                      <Button
+                        size="icon-xs"
+                        variant="ghost"
+                        aria-label={isMac ? gt`Redo (⌘⇧Z)` : gt`Redo (Ctrl+Shift+Z)`}
+                        disabled={!canWrite || !controller.canRedo || controller.saving}
+                        onClick={() => {
+                          void controller.redo().then((ref) => {
+                            if (ref && isOnBoardRef.current) handleSelectSection(ref);
+                          });
+                        }}
+                      >
+                        <Redo2Icon />
+                      </Button>
+                    </>
+                  ) : null}
+                </div>
+
+                <div className="flex items-center justify-end">
+                  {gitBranch || controller.dirtySpecFiles.length > 0 ? (
+                    <button
+                      type="button"
+                      onClick={handleOpenHistory}
+                      className="inline-flex flex-wrap items-center gap-1.5 rounded-md border border-border/70 bg-muted/40 px-2 py-0.5 text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring md:flex-nowrap md:whitespace-nowrap"
+                    >
+                      {gitBranch ? (
+                        <span
+                          dir="ltr"
+                          className="inline-flex items-center gap-1 font-mono break-all md:break-normal md:whitespace-nowrap"
+                        >
+                          <GitBranchIcon className="size-3 shrink-0" />
+                          {gitBranch}
+                        </span>
+                      ) : null}
+                      {controller.dirtySpecFiles.length > 0 ? (
+                        <Badge size="sm" variant="warning">
+                          +<Var>{controller.dirtySpecFiles.length}</Var>
+                        </Badge>
+                      ) : null}
+                    </button>
+                  ) : null}
+                </div>
+              </div>
+
+              {boardMode === "compare" && selectedSection && environmentId && projectId ? (
+                <div className="min-h-0 flex-1 overflow-hidden">
+                  <SakubanCompareView
                     environmentId={environmentId}
-                    workspaceRoot={activeProject.workspaceRoot}
-                    specDir={controller.specDir ?? "spec"}
+                    projectId={projectId}
                     workspace={workspace}
-                    selectedRef={effectiveSelectedRef}
-                    selectedChapterKey={selectedChapterKey}
-                    showRunCounts={boardMode === "columns"}
-                    syncRevealId={treeSyncId}
-                    threadsBySection={threadsBySection}
-                    specMutationId={controller.files.map((f) => `${f.path}:${f.hash}`).join("|")}
-                    onSelectSection={handleSearchSelectSection}
-                    onSelectChapter={handleSelectChapter}
-                    onRefresh={() => guardDirty(controller.refresh)}
+                    files={controller.files}
+                    section={selectedSection}
+                    threads={effectiveCompareThreads}
+                    onOpenThread={handleOpenThread}
+                    onSelectSection={handleSelectSection}
+                    onProposalApplied={controller.refresh}
+                    onOpenSpecChanges={handleOpenSpecChanges}
                   />
-                ) : null}
-                <div className="relative min-w-0 flex-1 overflow-hidden">
-                  {boardMode === "document" ? (
-                    <SakubanDocumentView
+                </div>
+              ) : (
+                <div className="flex min-h-0 flex-1 overflow-hidden">
+                  {showSpecBrowser && environmentId !== null ? (
+                    <SakubanSpecBrowser
+                      environmentId={environmentId}
+                      workspaceRoot={activeProject.workspaceRoot}
+                      specDir={controller.specDir ?? "spec"}
                       workspace={workspace}
                       selectedRef={effectiveSelectedRef}
                       selectedChapterKey={selectedChapterKey}
-                      editingRef={editingRef}
-                      editorKeyPrefix={scopeKey}
-                      saving={controller.saving}
-                      canWrite={canWrite}
-                      revealKey={String(revealKey)}
-                      onSelectSection={handleSelectSection}
-                      onStartEdit={handleStartEdit}
-                      onCancelEdit={handleCancelEdit}
-                      onSaveSection={handleSaveSection}
-                      onEditorDirtyChange={handleEditorDirtyChange}
+                      showRunCounts={boardMode === "columns"}
+                      syncRevealId={treeSyncId}
+                      threadsBySection={threadsBySection}
+                      specMutationId={controller.files.map((f) => `${f.path}:${f.hash}`).join("|")}
+                      onSelectSection={handleSearchSelectSection}
+                      onSelectChapter={handleSelectChapter}
+                      onRefresh={() => guardDirty(controller.refresh)}
                     />
-                  ) : (
-                    <SakubanColumnsCanvas
-                      workspace={workspace}
-                      selectedRef={effectiveSelectedRef}
-                      editingRef={editingRef}
-                      scope={scope}
-                      contextHighlight={runOpen}
-                      saving={controller.saving}
-                      canWrite={canWrite}
-                      editorKeyPrefix={scopeKey}
-                      onEditorDirtyChange={handleEditorDirtyChange}
-                      revealKey={String(revealKey)}
-                      showTrail={true}
-                      onSelectSection={handleSelectSection}
-                      onStartEdit={handleStartEdit}
-                      onCancelEdit={handleCancelEdit}
-                      onSaveSection={handleSaveSection}
-                      onAddSibling={(ref, position) => {
-                        guardDirty(() => {
-                          void controller.addSiblingSection(ref, position).then((created) => {
-                            if (created && isOnBoardRef.current) {
-                              handleSelectSection(created);
-                              handleStartEdit(created);
-                            }
-                          });
-                        });
-                      }}
-                      onAddChild={(ref) => {
-                        guardDirty(() => {
-                          void controller.addChildSection(ref).then((created) => {
-                            if (created && isOnBoardRef.current) {
-                              handleSelectSection(created);
-                              handleStartEdit(created);
-                            }
-                          });
-                        });
-                      }}
-                      onAddFirstSection={(chapterKey) => {
-                        guardDirty(() => {
-                          void controller.addFirstSection(chapterKey).then((created) => {
-                            if (created && isOnBoardRef.current) {
-                              handleSelectSection(created);
-                              handleStartEdit(created);
-                            }
-                          });
-                        });
-                      }}
-                      onMoveSibling={(ref, dir) => {
-                        if (editingRef !== null && editorDirtyRef.current) {
+                  ) : null}
+                  <div className="relative min-w-0 flex-1 overflow-hidden">
+                    {boardMode === "document" ? (
+                      <SakubanDocumentView
+                        workspace={workspace}
+                        selectedRef={effectiveSelectedRef}
+                        selectedChapterKey={selectedChapterKey}
+                        editingRef={editingRef}
+                        editorKeyPrefix={scopeKey}
+                        saving={controller.saving}
+                        canWrite={canWrite}
+                        revealKey={String(revealKey)}
+                        onSelectSection={handleSelectSection}
+                        onStartEdit={handleStartEdit}
+                        onCancelEdit={handleCancelEdit}
+                        onSaveSection={handleSaveSection}
+                        onEditorDirtyChange={handleEditorDirtyChange}
+                      />
+                    ) : (
+                      <SakubanColumnsCanvas
+                        workspace={workspace}
+                        selectedRef={effectiveSelectedRef}
+                        editingRef={editingRef}
+                        scope={scope}
+                        contextHighlight={runOpen}
+                        saving={controller.saving}
+                        canWrite={canWrite}
+                        editorKeyPrefix={scopeKey}
+                        onEditorDirtyChange={handleEditorDirtyChange}
+                        revealKey={String(revealKey)}
+                        showTrail={true}
+                        onSelectSection={handleSelectSection}
+                        onStartEdit={handleStartEdit}
+                        onCancelEdit={handleCancelEdit}
+                        onSaveSection={handleSaveSection}
+                        onAddSibling={(ref, position) => {
                           guardDirty(() => {
-                            void controller.moveSectionSibling(ref, dir);
-                          });
-                          return Promise.resolve(null);
-                        }
-                        return controller.moveSectionSibling(ref, dir);
-                      }}
-                      onRelocateCard={(fromRef, targetRef, placement) => {
-                        guardDirty(() => {
-                          void controller
-                            .relocateCard(fromRef, targetRef, placement)
-                            .then((moved) => {
-                              if (moved && isOnBoardRef.current) handleSelectSection(moved);
+                            void controller.addSiblingSection(ref, position).then((created) => {
+                              if (created && isOnBoardRef.current) {
+                                handleSelectSection(created);
+                                handleStartEdit(created);
+                              }
                             });
-                        });
-                      }}
-                      renderCardMeta={renderCardMeta}
-                      renderCardFooter={(section) =>
-                        environmentId && projectId ? (
-                          <SakubanCardFooter
-                            environmentId={environmentId}
-                            projectId={projectId}
-                            loadDetails={selectionSettled}
-                            section={section}
-                            threads={threadsBySection.get(section.ref)}
-                            workspace={workspace}
-                            files={controller.files}
-                            runOpen={runOpen}
-                            onEdit={() => handleStartEdit(section.ref)}
-                            onRun={() => setRunOpen((prev) => !prev)}
-                            onCompare={() => handleOpenCompare(section.ref)}
-                            onOpenThread={handleOpenThread}
-                            onOpenProposals={(threadId) => setProposalsThreadId(threadId)}
-                            onOpenSpecChanges={handleOpenSpecChanges}
-                          />
-                        ) : null
-                      }
-                      floatingOverlay={
-                        runOpen && selectedSection && environmentId && activeProject ? (
-                          <div className="pointer-events-none absolute inset-3 z-30 flex items-end justify-end">
-                            <div className="pointer-events-auto flex max-h-full w-full max-w-96 flex-col">
-                              <SakubanLaunchPopover
-                                environmentId={environmentId}
-                                project={activeProject}
-                                workspace={workspace}
-                                specDir={controller.specDir}
-                                saving={controller.saving}
-                                launching={launching}
-                                launchingSectionTitle={
-                                  launchingTarget?.scopeKey === scopeKey
-                                    ? launchingTarget.sectionTitle
-                                    : null
-                                }
-                                section={selectedSection}
-                                scope={scope}
-                                onScopeChange={setScope}
-                                onStart={(input) => void handleStartLaunch(input)}
-                                onOpenComposer={handleOpenComposerFromLaunch}
-                                onClose={() => setRunOpen(false)}
-                              />
-                            </div>
-                          </div>
-                        ) : null
-                      }
-                    />
-                  )}
+                          });
+                        }}
+                        onAddChild={(ref) => {
+                          guardDirty(() => {
+                            void controller.addChildSection(ref).then((created) => {
+                              if (created && isOnBoardRef.current) {
+                                handleSelectSection(created);
+                                handleStartEdit(created);
+                              }
+                            });
+                          });
+                        }}
+                        onAddFirstSection={(chapterKey) => {
+                          guardDirty(() => {
+                            void controller.addFirstSection(chapterKey).then((created) => {
+                              if (created && isOnBoardRef.current) {
+                                handleSelectSection(created);
+                                handleStartEdit(created);
+                              }
+                            });
+                          });
+                        }}
+                        onMoveSibling={(ref, dir) => {
+                          if (editingRef !== null && editorDirtyRef.current) {
+                            guardDirty(() => {
+                              void controller.moveSectionSibling(ref, dir);
+                            });
+                            return Promise.resolve(null);
+                          }
+                          return controller.moveSectionSibling(ref, dir);
+                        }}
+                        onRelocateCard={(fromRef, targetRef, placement) => {
+                          guardDirty(() => {
+                            void controller
+                              .relocateCard(fromRef, targetRef, placement)
+                              .then((moved) => {
+                                if (moved && isOnBoardRef.current) handleSelectSection(moved);
+                              });
+                          });
+                        }}
+                        renderCardMeta={renderCardMeta}
+                        renderCardFooter={(section) =>
+                          environmentId && projectId ? (
+                            <SakubanCardFooter
+                              environmentId={environmentId}
+                              projectId={projectId}
+                              loadDetails={selectionSettled}
+                              section={section}
+                              threads={threadsBySection.get(section.ref)}
+                              workspace={workspace}
+                              files={controller.files}
+                              runOpen={runOpen}
+                              onEdit={() => handleStartEdit(section.ref)}
+                              onRun={() => setRunOpen((prev) => !prev)}
+                              onCompare={() => handleOpenCompare(section.ref)}
+                              onOpenThread={handleOpenThread}
+                              onOpenProposals={handleOpenProposals}
+                              onOpenSpecChanges={handleOpenSpecChanges}
+                            />
+                          ) : null
+                        }
+                      />
+                    )}
+                  </div>
                 </div>
-              </div>
-            )}
-          </>
-        )}
+              )}
+            </>
+          )}
+        </div>
+        {auxPanelContent !== null ? (
+          <SakubanAuxPanel ariaLabel={auxPanelAriaLabel}>{auxPanelContent}</SakubanAuxPanel>
+        ) : null}
       </div>
 
       <AlertDialog
@@ -1141,46 +1240,6 @@ export function ProjectOverviewPage() {
           </AlertDialogFooter>
         </AlertDialogPopup>
       </AlertDialog>
-
-      {environmentId && projectId ? (
-        <>
-          <SakubanHistorySheet
-            open={historyOpen}
-            onOpenChange={setHistoryOpen}
-            environmentId={environmentId}
-            projectId={projectId}
-            section={selectedSection}
-            gitBranch={gitBranch}
-            dirtySpecFiles={controller.dirtySpecFiles}
-            onCheckpoint={controller.checkpoint}
-          />
-          <SakubanProposalsSheet
-            open={proposalsThreadId !== null}
-            onOpenChange={(nextOpen) => {
-              if (!nextOpen) setProposalsThreadId(null);
-            }}
-            environmentId={environmentId}
-            section={selectedSection}
-            threads={selectedActiveThreads}
-            selectedThreadId={proposalsThreadId}
-            onSelectThread={(threadId) => setProposalsThreadId(threadId)}
-            currentFiles={controller.files}
-            onApplied={controller.refresh}
-          />
-          <SakubanSpecChangeSheet
-            open={specDiffOpen && specDiffThread !== null}
-            onOpenChange={(nextOpen) => setSpecDiffOpen(nextOpen)}
-            environmentId={environmentId}
-            projectId={projectId}
-            thread={specDiffThread}
-            specRevisionKey={controller.files.map((f) => `${f.path}:${f.hash}`).join("|")}
-            canLaunch={canLaunch}
-            onOpenThread={handleOpenThread}
-            onSelectSection={(ref) => handleOpenBoard(ref)}
-            onRerunSection={handleRerunFromSpecDiff}
-          />
-        </>
-      ) : null}
     </SidebarInset>
   );
 }

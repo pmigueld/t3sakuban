@@ -73,7 +73,6 @@ export interface SakubanColumnsCanvasProps {
   ) => void | Promise<unknown>;
   readonly renderCardMeta?: (section: Section, isSelected: boolean) => ReactNode;
   readonly renderCardFooter?: (section: Section) => ReactNode;
-  readonly floatingOverlay?: ReactNode;
 }
 
 interface DropPreview {
@@ -160,7 +159,6 @@ export function SakubanColumnsCanvas({
   onRelocateCard,
   renderCardMeta,
   renderCardFooter,
-  floatingOverlay,
 }: SakubanColumnsCanvasProps) {
   const gt = useGT();
   const [draggingRef, setDraggingRef] = useState<string | null>(null);
@@ -615,7 +613,6 @@ export function SakubanColumnsCanvas({
           </div>
         ))}
       </div>
-      {floatingOverlay}
     </div>
   );
 }
