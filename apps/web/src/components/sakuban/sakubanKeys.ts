@@ -1,5 +1,8 @@
+import { isModelPickerOpen } from "~/modelPickerVisibility";
+
 export function isEditableTarget(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false;
+  if (isModelPickerOpen(target.ownerDocument)) return true;
   const tag = target.tagName;
   if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || target.isContentEditable) {
     return true;

@@ -30,6 +30,7 @@ export const ModelListRow = memo(function ModelListRow(props: {
   /** In Favorites every row is starred, so the star shows only on hover. */
   favoriteStarOnHover?: boolean;
   isSelected: boolean;
+  multiSelect?: boolean;
   /** Marks this instance apart from another of the same provider. */
   showInstanceBadge: boolean;
   providerBadgeText?: string | undefined;
@@ -60,6 +61,19 @@ export const ModelListRow = memo(function ModelListRow(props: {
           "data-disabled:pointer-events-auto data-disabled:cursor-not-allowed",
       )}
     >
+      {props.multiSelect ? (
+        <span
+          aria-hidden="true"
+          className={cn(
+            "inline-flex size-3.5 shrink-0 items-center justify-center rounded-xs border transition-colors",
+            props.isSelected
+              ? "border-primary bg-primary text-primary-foreground"
+              : "border-muted-foreground/45 bg-transparent",
+          )}
+        >
+          {props.isSelected ? <CheckIcon className="size-2.5" /> : null}
+        </span>
+      ) : null}
       {/* The logo names the provider; only a sub-provider needs a second line. */}
       <ProviderInstanceIcon
         driverKind={props.driverKind}
@@ -91,7 +105,9 @@ export const ModelListRow = memo(function ModelListRow(props: {
               {props.subProvider && !props.showSubProvider ? `, ${props.subProvider}` : null}
             </span>
           </div>
-          {props.isSelected ? <CheckIcon className="size-3.5 shrink-0" aria-hidden="true" /> : null}
+          {props.isSelected && !props.multiSelect ? (
+            <CheckIcon className="size-3.5 shrink-0" aria-hidden="true" />
+          ) : null}
           {props.showNewBadge ? (
             <span
               className="shrink-0 rounded border border-update/35 bg-update/15 px-0.5 py-px text-3xs font-bold uppercase leading-none tracking-wide text-update-foreground"

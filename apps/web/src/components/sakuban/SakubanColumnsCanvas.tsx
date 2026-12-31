@@ -73,7 +73,6 @@ export interface SakubanColumnsCanvasProps {
   ) => void | Promise<unknown>;
   readonly renderCardMeta?: (section: Section, isSelected: boolean) => ReactNode;
   readonly renderCardFooter?: (section: Section) => ReactNode;
-  readonly renderCardPopover?: (section: Section) => ReactNode;
 }
 
 interface DropPreview {
@@ -160,7 +159,6 @@ export function SakubanColumnsCanvas({
   onRelocateCard,
   renderCardMeta,
   renderCardFooter,
-  renderCardPopover,
 }: SakubanColumnsCanvasProps) {
   const gt = useGT();
   const [draggingRef, setDraggingRef] = useState<string | null>(null);
@@ -447,7 +445,6 @@ export function SakubanColumnsCanvas({
                     const isEmpty = section.body.trim().length === 0;
                     const preview = dropPreview?.targetRef === section.ref ? dropPreview : null;
                     const footerContent = isSelected ? renderCardFooter?.(section) : null;
-                    const popoverContent = isSelected ? renderCardPopover?.(section) : null;
 
                     return (
                       <article
@@ -574,10 +571,9 @@ export function SakubanColumnsCanvas({
 
                         {isSelected && !isCardEditing ? (
                           <>
-                            {footerContent || popoverContent ? (
+                            {footerContent ? (
                               <div className="sticky bottom-0 rounded-b-lg bg-(--sakuban-paper) px-2 pb-1">
                                 {footerContent}
-                                {popoverContent}
                               </div>
                             ) : null}
                             {canWrite && onAddSibling ? (
