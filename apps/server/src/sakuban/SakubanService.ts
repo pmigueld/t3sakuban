@@ -503,19 +503,24 @@ const make = Effect.gen(function* () {
       const trackedOut = yield* runGit(workspaceRoot, [
         "ls-tree",
         "-r",
-        "--name-only",
+        "-z",
         headCommit,
         "--",
         specDir,
       ]);
-      const trackedSet = new Set(
-        trackedOut.code === 0
-          ? trackedOut.stdout
-              .split(/\r?\n/)
-              .map((line) => toPosixPath(line.trim()))
-              .filter(Boolean)
-          : [],
-      );
+      const trackedRegularFiles = new Set<string>();
+      if (trackedOut.code === 0) {
+        for (const entry of trackedOut.stdout.split("\0")) {
+          if (!entry) continue;
+          const tabIndex = entry.indexOf("\t");
+          if (tabIndex === -1) continue;
+          const mode = entry.slice(0, entry.indexOf(" "));
+          // Preserve symlinks (120000) and non-regular entries that chapter collection skips.
+          if (mode !== "100644" && mode !== "100755") continue;
+          const repoPath = toPosixPath(entry.slice(tabIndex + 1));
+          if (repoPath) trackedRegularFiles.add(repoPath);
+        }
+      }
 
       const currentRepoPaths = new Set<string>();
       for (const file of files) {
@@ -543,9 +548,9 @@ const make = Effect.gen(function* () {
         }
       }
 
-      for (const tracked of trackedSet) {
+      for (const tracked of trackedRegularFiles) {
         if (currentRepoPaths.has(tracked)) continue;
-        // Only remove tracked paths eligible for chapter collection; leave assets, dot-paths, and non-lowercase .md untouched.
+        // Only remove tracked regular files eligible for chapter collection; leave assets, symlinks, dot-paths, and non-lowercase .md untouched.
         if (
           !tracked.startsWith(`${specDir}/`) ||
           validateChapterRelPath(tracked.slice(specDir.length + 1)) === null
