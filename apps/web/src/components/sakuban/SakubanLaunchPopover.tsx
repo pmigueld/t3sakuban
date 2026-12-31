@@ -347,7 +347,7 @@ export function SakubanLaunchPopover({
           </div>
         ) : (
           <DockedPickerContext value={{ modelLabel: inspected?.label ?? "" }}>
-            <div className="flex min-h-72 flex-1 flex-col @md:flex-row">
+            <div className="flex min-h-100 flex-1 flex-col @md:min-h-72 @md:flex-row">
               <div className="flex min-h-48 min-w-0 flex-1 flex-col overflow-hidden">
                 <ModelPickerContent
                   inline

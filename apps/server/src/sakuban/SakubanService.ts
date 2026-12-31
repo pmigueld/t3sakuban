@@ -545,8 +545,13 @@ const make = Effect.gen(function* () {
 
       for (const tracked of trackedSet) {
         if (currentRepoPaths.has(tracked)) continue;
-        // Workspace snapshots only include Markdown chapters; leave tracked assets untouched.
-        if (!tracked.toLowerCase().endsWith(".md")) continue;
+        // Only remove tracked paths eligible for chapter collection; leave assets, dot-paths, and non-lowercase .md untouched.
+        if (
+          !tracked.startsWith(`${specDir}/`) ||
+          validateChapterRelPath(tracked.slice(specDir.length + 1)) === null
+        ) {
+          continue;
+        }
         const removed = yield* runGit(
           workspaceRoot,
           ["update-index", "--force-remove", "--", tracked],
