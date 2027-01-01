@@ -1,0 +1,16 @@
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "^(Bash|shell|exec_command|local_shell)$|tool_call|pull_request_create",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node scripts/hooks/block-upstream-pr.mjs --format codex",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
+}

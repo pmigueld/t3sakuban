@@ -1,0 +1,19 @@
+{
+  "version": 1,
+  "hooks": {
+    "beforeShellExecution": [
+      {
+        "command": "node scripts/hooks/block-upstream-pr.mjs --format cursor",
+        "timeout": 10,
+        "failClosed": true
+      }
+    ],
+    "beforeMCPExecution": [
+      {
+        "command": "node scripts/hooks/block-upstream-pr.mjs --format cursor",
+        "timeout": 10,
+        "failClosed": true
+      }
+    ]
+  }
+}

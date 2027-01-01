@@ -1,0 +1,16 @@
+{
+  "block-upstream-pr": {
+    "PreToolUse": [
+      {
+        "matcher": "run_command|.*mcp.*|.*pull_request.*|.*tool_call.*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node ../scripts/hooks/block-upstream-pr.mjs --format antigravity",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
+}

@@ -98,7 +98,7 @@ Consult the [internal docs](docs/README.md#internals) for unfamiliar constraints
 
 ## Pull requests
 
-- **Fork PR target (`pmigueld/t3sakuban`):** Always open PRs against `origin` (`pmigueld/t3sakuban`)—never open a PR against `upstream` (`pingdotgg/t3code`) unless explicitly prompted by the user. Pass the fork repo explicitly (e.g. `gh pr create --repo pmigueld/t3sakuban` or target repo in PR tools) because forge tools may default to `upstream`.
+- **Never open PRs on `pingdotgg/t3code`:** Agents are strictly forbidden from opening pull requests against or pushing to `upstream` (`pingdotgg/t3code`), with no exceptions—if the user wants an upstream PR, they open it manually outside an agent. Always target `origin` (`pmigueld/t3sakuban`) explicitly (e.g. `gh pr create --repo pmigueld/t3sakuban` and `git config remote.origin.gh-resolved base`). Enforced by repo hooks (`scripts/hooks/block-upstream-pr.mjs` and `.vite-hooks/pre-push`).
 - Only open a PR when asked. "Revert it", "ship it" and "get this in" count as asking. One request, one PR unless asked to split. Check `git remote get-url origin` before forge commands and use the matching tools. See [contribution policy](CONTRIBUTING.md#one-problem).
 - Use a plain conventional title and the [PR template](.github/pull_request_template.md), including **Surfaces**, verification and model/harness credit. Capture before/after images for UI changes, except reverts, and a short video for motion or timing. Upload PR evidence to GitHub. Never commit PR-only assets.
 - End commit messages with all `Co-authored-by` lines together: no blank line between them, nothing after them. GitHub drops the credit of any line outside the last paragraph.

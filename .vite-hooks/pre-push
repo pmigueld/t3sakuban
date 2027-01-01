@@ -1,0 +1,11 @@
+#!/usr/bin/env sh
+remote_name="$1"
+remote_url="$2"
+
+case "$(printf '%s' "$remote_url" | tr '[:upper:]' '[:lower:]')" in
+  *pingdotgg/t3code*)
+    echo "Blocked by pre-push hook: pushing to upstream (pingdotgg/t3code via '$remote_name') is disabled." >&2
+    echo "If you want to push or open a PR on upstream, do it manually outside this repo's default agent workflow." >&2
+    exit 1
+    ;;
+esac

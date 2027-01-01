@@ -1,0 +1,16 @@
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash|mcp__.*__(tool_call|pull_request_create)",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"${CLAUDE_PROJECT_DIR:-.}/scripts/hooks/block-upstream-pr.mjs\" --format claude",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
+}
