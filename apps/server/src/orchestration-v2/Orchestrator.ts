@@ -7029,13 +7029,15 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               : {}),
           };
         }
-        case "thread.workspace.move":
+        case "thread.workspace.move": {
+          const { specOrigin: _specOrigin, ...withoutSpecOrigin } = thread;
           return {
-            ...thread,
+            ...(command.projectId !== thread.projectId ? withoutSpecOrigin : thread),
             projectId: command.projectId,
             worktreePath: command.worktreePath,
             ...(workspaceChanged ? { branch: null, branchPullRequest: null, updatedAt: now } : {}),
           };
+        }
         case "thread.metadata.update": {
           const previousRecovery =
             thread.limitRecovery?.runId === command.limitRecovery?.runId &&
@@ -12808,6 +12810,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         const {
           settleOnMerge: _settleOnMerge,
           movedSubagentBranches: _movedSubagentBranches,
+          specOrigin: _specOrigin,
           ...rest
         } = sourceThread;
         sourceThread = {

@@ -1097,6 +1097,13 @@ it.layer(layerProjectDeletionTest)("project deletion during thread commands", (i
                 number: 1,
                 url: "https://github.com/acme/app/pull/1",
               },
+              specOrigin: {
+                sectionRef: "01-overview/01-intro",
+                sectionTitle: "Intro",
+                scope: "slice",
+                revision: "rev-1",
+                baseCommit: "abc1234",
+              },
             },
           },
         ],
@@ -1146,6 +1153,7 @@ it.layer(layerProjectDeletionTest)("project deletion during thread commands", (i
       });
       assert.equal(child.lineage.parentThreadId, parentId);
       assert.isTrue(child.lineage.ownProject);
+      assert.isUndefined(child.specOrigin);
       const grandchild = yield* delegate(child.id, third, "cross-grandchild");
       const deletedAt = (threadId: ThreadId) =>
         Effect.map(orchestrator.getThreadProjection(threadId), ({ thread }) => thread.deletedAt);
@@ -6656,9 +6664,26 @@ it.layer(layerScratchPromotionTest)("turning a No project thread into a project"
       yield* tracker.failWorkspace(threadId, "Worktree creation failed.");
       yield* release;
       // Opened before the parent's folder changed, so its stored folder is no longer the parent's.
+      const parentBeforeMove = (yield* orchestrator.getThreadProjection(threadId)).thread;
       const side = (yield* orchestrator.getThreadProjection(sideId)).thread;
       yield* (yield* EventSink.EventSinkV2).write({
         events: [
+          {
+            id: EventId.make("workspace-move-parent-spec-origin"),
+            type: "thread.metadata-updated",
+            threadId,
+            occurredAt: yield* DateTime.now,
+            payload: {
+              ...parentBeforeMove,
+              specOrigin: {
+                sectionRef: "01-overview/01-intro",
+                sectionTitle: "Intro",
+                scope: "slice",
+                revision: "rev-1",
+                baseCommit: "abc1234",
+              },
+            },
+          },
           {
             id: EventId.make("workspace-move-side-stale"),
             type: "thread.metadata-updated",
@@ -6678,6 +6703,8 @@ it.layer(layerScratchPromotionTest)("turning a No project thread into a project"
       assert.equal(shell?.id, threadId);
       assert.equal(shell?.projectId, newProjectId);
       assert.isNull(shell?.worktreePath);
+      assert.isUndefined(shell?.specOrigin);
+      assert.isUndefined((yield* orchestrator.getThreadProjection(threadId)).thread.specOrigin);
       const saved = (yield* tasks.list()).tasks.find((candidate) => candidate.id === task.id);
       assert.equal(saved?.threadId, threadId);
       assert.equal(saved?.projectId, newProjectId);
