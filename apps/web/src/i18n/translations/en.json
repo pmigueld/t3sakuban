@@ -10412,6 +10412,7 @@
   "77e9a62496ca0181": "Could not apply the proposal",
   "b3afc0cf605c7034": "The spec changed in the meantime",
   "1fed8cecfe9f383a": [["path"], " was edited since you opened it. Review the proposal again."],
+  "95a29f059276fef5": "Diff preview omitted for large file",
   "1f4870968ab5ea52": "(deleted)",
   "4a4ed15bc2879b59": { "t": "Plural", "i": 1, "d": { "b": { "one": "You both edited this part. Choose what to keep.", "other": ["You both edited ", { "i": 2, "v": "v" }, " parts. Choose what to keep in each."] }, "t": "p" } },
   "bf380e3f216cf3fc": "Mine",

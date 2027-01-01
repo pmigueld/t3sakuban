@@ -1069,6 +1069,25 @@ describe("SakubanService", () => {
           }),
         ),
       );
+
+      yield* runGit(repo, ["checkout", "-b", "oversized-branch"]);
+      yield* runGit(repo, ["add", "spec/big.machine.json"]);
+      yield* runGit(repo, ["commit", "-m", "oversized chart"]);
+      yield* runGit(repo, ["checkout", "-"]);
+
+      const branchProposals = yield* SakubanService.SakubanService.pipe(
+        Effect.flatMap((sakuban) => sakuban.getThreadProposals({ projectId, threadId })),
+        Effect.provide(
+          makeSakubanLayer(projectId, repo, {
+            id: threadId,
+            projectId,
+            worktreePath: null,
+            branch: "oversized-branch",
+            specOrigin: { sectionRef: "01-core#core", scope: "slice", revision: "r", baseCommit },
+          }),
+        ),
+      );
+      expect(branchProposals.files).toEqual([]);
     }).pipe(Effect.provide(BaseTestLayer)),
   );
 

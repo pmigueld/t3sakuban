@@ -10684,6 +10684,7 @@
   "77e9a62496ca0181": "Kunde inte tillämpa förslaget",
   "b3afc0cf605c7034": "Specen har ändrats under tiden",
   "1fed8cecfe9f383a": [["path"], " har redigerats sedan du öppnade filen. Granska förslaget igen."],
+  "95a29f059276fef5": "Diff-förhandsgranskning utelämnad för stor fil",
   "1f4870968ab5ea52": "(borttaget)",
   "4a4ed15bc2879b59": { "t": "Plural", "i": 1, "d": { "b": { "one": "Både du och agenten har redigerat den här delen. Välj vad du vill behålla.", "other": ["Både du och agenten har redigerat ", { "i": 2, "v": "v" }, " delar. Välj vad du vill behålla i varje del."] }, "t": "p" } },
   "bf380e3f216cf3fc": "Min",

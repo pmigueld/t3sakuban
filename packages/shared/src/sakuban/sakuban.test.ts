@@ -337,6 +337,15 @@ describe("sakuban merge & proposals", () => {
     });
     expect(resolveMerge(base, mine, theirs, ["theirs"])).toBe(theirs);
     expect(merge(base, mine, base)).toEqual({ clean: true, text: mine });
+
+    const manyNewlines = `{"id":"a"}${"\n".repeat(160_000)}`;
+    expect(merge(manyNewlines, manyNewlines, `${manyNewlines}x`)).toEqual({
+      clean: true,
+      text: `${manyNewlines}x`,
+    });
+    expect(resolveMerge(manyNewlines, `${manyNewlines}a`, `${manyNewlines}b`, ["theirs"])).toBe(
+      `${manyNewlines}b`,
+    );
   });
 
   it("extracts section change and addition proposals", () => {
@@ -667,7 +676,13 @@ describe("sakuban artifacts", () => {
     expect(artifactWikilinkTarget(unique, machine)).toBe("statechart:checkout");
     expect(artifactWikilinkTarget(unique, nested)).toBe(nested.path);
 
-    const colliding = [top, at("diagrams/sub/checkout.png"), at("checkout.png")];
+    const colliding = [
+      top,
+      at("diagrams/sub/checkout.png"),
+      at("checkout.png"),
+      at("diagrams/a.png"),
+      at("diagrams/A.png"),
+    ];
     const ws = buildWorkspace([], undefined, colliding);
     for (const artifact of colliding) {
       const target = artifactWikilinkTarget(ws, artifact);

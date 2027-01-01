@@ -84,12 +84,36 @@ export interface SakubanDiagramsViewProps {
   readonly onNavigateToSection: (sectionRef: string) => void;
   readonly onWorkspaceMutated: () => void;
   readonly onRegisterFlush?: (flush: (() => Promise<boolean>) | null) => void;
+  readonly onRegisterDiscard?: (discard: (() => void) | null) => void;
   readonly onDirtyChange?: ((dirty: boolean) => void) | undefined;
 }
 
 export function SakubanDiagramsView(props: SakubanDiagramsViewProps) {
   const diagrams = listSpecArtifactsByKind(props.workspace, "diagram");
-  const path = props.selectedPath ?? diagrams[0]?.path ?? null;
+  const scope = JSON.stringify([
+    props.environmentId,
+    props.projectId,
+    props.workspaceRoot,
+    props.specDir,
+  ]);
+  const [pinned, setPinned] = useState<{ readonly scope: string; readonly path: string } | null>(
+    () => {
+      const initial = props.selectedPath ?? diagrams[0]?.path ?? null;
+      return initial ? { scope, path: initial } : null;
+    },
+  );
+  if (props.selectedPath === null && (pinned === null || pinned.scope !== scope) && diagrams[0]) {
+    setPinned({ scope, path: diagrams[0].path });
+  }
+  const path =
+    props.selectedPath ??
+    (pinned?.scope === scope ? pinned.path : null) ??
+    diagrams[0]?.path ??
+    null;
+  const handleSelectPath = (nextPath: string | null) => {
+    setPinned(nextPath ? { scope, path: nextPath } : null);
+    props.onSelectPath(nextPath);
+  };
   return (
     <DiagramSession
       key={JSON.stringify([
@@ -100,6 +124,7 @@ export function SakubanDiagramsView(props: SakubanDiagramsViewProps) {
         path,
       ])}
       {...props}
+      onSelectPath={handleSelectPath}
       diagrams={diagrams}
       path={path}
     />
@@ -120,6 +145,7 @@ function DiagramSession({
   onNavigateToSection,
   onWorkspaceMutated,
   onRegisterFlush,
+  onRegisterDiscard,
   onDirtyChange,
 }: SakubanDiagramsViewProps & {
   path: string | null;
@@ -242,9 +268,9 @@ function DiagramSession({
     return fileUrl(workspaceRoot, relativePath);
   });
   const readable = fileUrl !== null;
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Mint a fresh authenticated asset URL only on open or explicit reload.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Mint a fresh authenticated asset URL only on initial open or explicit reload.
   useEffect(() => {
-    if (!source.hash || !readable) return;
+    if (!source.hash || !readable || url !== null) return;
     let cancelled = false;
     void getUrl().then(
       (value) => {
@@ -260,12 +286,16 @@ function DiagramSession({
     return () => {
       cancelled = true;
     };
-  }, [source, readable]);
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Register the active save barrier with the parent tab.
+  }, [source, readable, url]);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Register the active save and discard handlers with the parent tab.
   useEffect(() => {
     onRegisterFlush?.(() => controller.flush());
-    return () => onRegisterFlush?.(null);
-  }, [controller, onRegisterFlush]);
+    onRegisterDiscard?.(() => controller.dispatch({ type: "DISCARD" }));
+    return () => {
+      onRegisterFlush?.(null);
+      onRegisterDiscard?.(null);
+    };
+  }, [controller, onRegisterFlush, onRegisterDiscard]);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- notify parent when unsaved diagram edits exist
   useEffect(() => {
     onDirtyChange?.(session.kind !== "clean");
@@ -295,6 +325,7 @@ function DiagramSession({
     if (deleting) return;
     const flushed = await controller.flush();
     if (flushed) {
+      onDirtyChange?.(false);
       action();
       return;
     }
@@ -302,7 +333,11 @@ function DiagramSession({
       gt`Discard unsaved changes? Your changes could not be saved.`,
       { variant: "destructive" },
     ) ?? Promise.resolve(false));
-    if (discard) action();
+    if (discard) {
+      controller.dispatch({ type: "DISCARD" });
+      onDirtyChange?.(false);
+      action();
+    }
   }
   function handleCreateSubmit() {
     void navigate(() => {
@@ -360,6 +395,8 @@ function DiagramSession({
       }
       onWorkspaceMutated();
     }
+    controller.dispatch({ type: "DISCARD" });
+    onDirtyChange?.(false);
     setDeleting(false);
     onSelectPath(diagrams.find((item) => item.path !== path)?.path ?? null);
   }
@@ -373,7 +410,8 @@ function DiagramSession({
           <Button
             variant="ghost"
             size="sm"
-            onClick={() => void navigate(() => onNavigateToSection(returnToSectionRef))}
+            disabled={deleting}
+            onClick={() => onNavigateToSection(returnToSectionRef)}
           >
             <T>Back to card</T>
           </Button>
@@ -459,7 +497,8 @@ function DiagramSession({
                 size="sm"
                 variant="ghost"
                 className="w-full justify-start"
-                onClick={() => void navigate(() => onNavigateToSection(section.ref))}
+                disabled={deleting}
+                onClick={() => onNavigateToSection(section.ref)}
               >
                 <span className="truncate">{section.title}</span>
               </Button>

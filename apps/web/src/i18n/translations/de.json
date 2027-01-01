@@ -11184,6 +11184,7 @@
   "77e9a62496ca0181": "Der Vorschlag konnte nicht angewendet werden",
   "b3afc0cf605c7034": "Die Spec wurde zwischenzeitlich geändert",
   "1fed8cecfe9f383a": [["path"], " wurde bearbeitet, seit du die Datei geöffnet hast. Prüfe den Vorschlag erneut."],
+  "95a29f059276fef5": "Diff-Vorschau für große Datei ausgelassen",
   "1f4870968ab5ea52": "(gelöscht)",
   "4a4ed15bc2879b59": { "t": "Plural", "i": 1, "d": { "b": { "one": "Du und der Agent habt diesen Teil beide bearbeitet. Wähle, was du behalten möchtest.", "other": ["Du und der Agent habt ", { "i": 2, "v": "v" }, " Teile beide bearbeitet. Wähle für jeden, was du behalten möchtest."] }, "t": "p" } },
   "bf380e3f216cf3fc": "Meine",

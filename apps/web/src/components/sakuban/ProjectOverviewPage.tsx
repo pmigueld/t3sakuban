@@ -194,10 +194,14 @@ export function ProjectOverviewPage() {
   const controller = useSakubanWorkspace({ environmentId, projectId });
   const workspace = controller.workspace;
   const activeTabFlushRef = useRef<(() => Promise<boolean>) | null>(null);
+  const activeTabDiscardRef = useRef<(() => void) | null>(null);
   const artifactDirtyRef = useRef(false);
   const [isArtifactDirty, setIsArtifactDirty] = useState(false);
   const registerTabFlush = useStableCallback((flush: (() => Promise<boolean>) | null) => {
     activeTabFlushRef.current = flush;
+  });
+  const registerTabDiscard = useStableCallback((discard: (() => void) | null) => {
+    activeTabDiscardRef.current = discard;
   });
   const handleArtifactDirtyChange = useStableCallback((dirty: boolean) => {
     artifactDirtyRef.current = dirty;
@@ -206,12 +210,21 @@ export function ProjectOverviewPage() {
   const flushTab = async () => activeTabFlushRef.current?.() ?? true;
   const flushOrConfirmDiscardArtifact = async (): Promise<boolean> => {
     const ok = activeTabFlushRef.current ? await activeTabFlushRef.current() : true;
-    if (ok) return true;
-    return (
+    if (ok) {
+      artifactDirtyRef.current = false;
+      setIsArtifactDirty(false);
+      return true;
+    }
+    const discard =
       (await requestConfirmDialog(gt`Discard unsaved changes? Your changes could not be saved.`, {
         variant: "destructive",
-      })) ?? false
-    );
+      })) ?? false;
+    if (discard) {
+      activeTabDiscardRef.current?.();
+      artifactDirtyRef.current = false;
+      setIsArtifactDirty(false);
+    }
+    return discard;
   };
   const { launch, launching } = useSakubanLaunch({
     environmentId,
@@ -914,7 +927,10 @@ export function ProjectOverviewPage() {
           dirtySpecFiles={controller.dirtySpecFiles}
           draftMessage={checkpointDraft}
           onDraftMessageChange={setCheckpointDraft}
-          onCheckpoint={controller.checkpoint}
+          onCheckpoint={async (message) => {
+            if (!(await flushTab())) return false;
+            return controller.checkpoint(message);
+          }}
           onClose={closeAuxPanel}
         />
       );
@@ -1270,6 +1286,7 @@ export function ProjectOverviewPage() {
                     onNavigateToSection={handleNavigateToSection}
                     onWorkspaceMutated={controller.refresh}
                     onRegisterFlush={registerTabFlush}
+                    onRegisterDiscard={registerTabDiscard}
                     onDirtyChange={handleArtifactDirtyChange}
                   />
                 </div>

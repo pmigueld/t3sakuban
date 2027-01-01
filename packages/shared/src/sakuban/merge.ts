@@ -221,6 +221,12 @@ function groupsOf(mine: readonly Region[], theirs: readonly Region[]): Group[] {
   return groups;
 }
 
+function appendRange<T>(target: T[], source: readonly T[], start = 0, end = source.length): void {
+  for (let i = start; i < end; i++) {
+    target.push(source[i]!);
+  }
+}
+
 function sideLines(
   base: readonly string[],
   side: readonly string[],
@@ -233,13 +239,13 @@ function sideLines(
   for (const region of regions) {
     if (region.baseStart > at) {
       const upto = Math.min(region.baseStart, end);
-      out.push(...base.slice(at, upto));
+      appendRange(out, base, at, upto);
       at = upto;
     }
-    out.push(...side.slice(region.sideStart, region.sideEnd));
+    appendRange(out, side, region.sideStart, region.sideEnd);
     if (region.baseEnd > at) at = Math.min(region.baseEnd, end);
   }
-  if (at < end) out.push(...base.slice(at, end));
+  if (at < end) appendRange(out, base, at, end);
   return out;
 }
 
@@ -312,7 +318,7 @@ export function merge(base: string, mine: string, theirs: string): MergeResult {
   if (conflicts.length > 0) return { clean: false, conflicts };
   const lines: string[] = [];
   for (const piece of pieces) {
-    if (piece.kind !== "conflict") lines.push(...piece.lines);
+    if (piece.kind !== "conflict") appendRange(lines, piece.lines);
   }
   return { clean: true, text: lines.join("\n") };
 }
@@ -328,14 +334,17 @@ export function resolveMerge(
   let next = 0;
   for (const piece of pieces) {
     if (piece.kind !== "conflict") {
-      lines.push(...piece.lines);
+      appendRange(lines, piece.lines);
       continue;
     }
     const choice = choices[next++];
     if (choice === undefined) throw new RangeError("Every overlapping part needs a choice.");
-    if (choice === "mine") lines.push(...piece.mine);
-    else if (choice === "theirs") lines.push(...piece.theirs);
-    else lines.push(...piece.mine, ...piece.theirs);
+    if (choice === "mine") appendRange(lines, piece.mine);
+    else if (choice === "theirs") appendRange(lines, piece.theirs);
+    else {
+      appendRange(lines, piece.mine);
+      appendRange(lines, piece.theirs);
+    }
   }
   if (next !== choices.length)
     throw new RangeError("There are more choices than overlapping parts.");

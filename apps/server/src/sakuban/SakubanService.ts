@@ -831,16 +831,23 @@ const make = Effect.gen(function* () {
     workspaceRoot: string,
     specDir: string,
     ref: string,
-  ): Effect.fn.Return<Map<string, string>> {
-    const map = new Map<string, string>();
+  ): Effect.fn.Return<{
+    readonly files: Map<string, string>;
+    readonly skippedPaths: Set<string>;
+  }> {
+    const files = new Map<string, string>();
+    const skippedPaths = new Set<string>();
     for (const entry of yield* listTrackedSpecFiles(workspaceRoot, specDir, ref)) {
       if (entry.kind === "diagram") continue;
-      const shown = yield* runGit(workspaceRoot, ["show", `${ref}:./${entry.repoPath}`]).pipe(
-        Effect.orElseSucceed(() => null),
-      );
-      if (shown !== null && shown.code === 0) map.set(entry.relPath, shown.stdout);
+      const maxBytes = entry.kind === "statechart" ? MAX_STATECHART_BYTES : MAX_GIT_CHAPTER_BYTES;
+      const blob = yield* readGitBlob(workspaceRoot, `${ref}:./${entry.repoPath}`, maxBytes);
+      if (blob === null) {
+        skippedPaths.add(entry.relPath);
+        continue;
+      }
+      files.set(entry.relPath, blob.toString("utf8"));
     }
-    return map;
+    return { files, skippedPaths };
   });
 
   /** Null when the blob is missing or over the limit, which also stops git. */
@@ -1541,14 +1548,16 @@ const make = Effect.gen(function* () {
     }
 
     const baseCommit = thread.specOrigin?.baseCommit ?? null;
-    const baseMap =
-      baseCommit !== null
-        ? yield* readGitSpecMap(workspaceRoot, specDir, baseCommit)
-        : new Map<string, string>();
-
-    const proposedMap = new Map<string, string>();
     // Unread is not deleted: reporting these would let a review erase them.
     const unreadPaths = new Set<string>();
+    const baseMap = new Map<string, string>();
+    if (baseCommit !== null) {
+      const base = yield* readGitSpecMap(workspaceRoot, specDir, baseCommit);
+      for (const skipped of base.skippedPaths) unreadPaths.add(skipped);
+      for (const [filePath, content] of base.files) baseMap.set(filePath, content);
+    }
+
+    const proposedMap = new Map<string, string>();
     if (worktreeExists && thread.worktreePath !== null) {
       if (yield* specDirEscapes(thread.worktreePath, specDir)) {
         return { threadId: input.threadId, specDir, files: [] };
@@ -1560,8 +1569,9 @@ const make = Effect.gen(function* () {
       for (const oversized of worktree.oversizedPaths) unreadPaths.add(oversized);
       for (const file of worktree.files) proposedMap.set(file.path, file.content);
     } else if (thread.branch !== null) {
-      const branchMap = yield* readGitSpecMap(workspaceRoot, specDir, thread.branch);
-      for (const [filePath, content] of branchMap) proposedMap.set(filePath, content);
+      const branch = yield* readGitSpecMap(workspaceRoot, specDir, thread.branch);
+      for (const skipped of branch.skippedPaths) unreadPaths.add(skipped);
+      for (const [filePath, content] of branch.files) proposedMap.set(filePath, content);
     }
 
     const current = yield* collectTextFiles(workspaceRoot, specDir, ["chapter", "statechart"]);

@@ -177,10 +177,11 @@ export default function SakubanStatechartSimulator({
   const handleTriggerEvent = (eventName: string) => {
     if (!currentSnapshot) return;
     try {
-      // XState consults the snapshot's machine for guard implementations.
+      // XState consults the snapshot's machine for guard implementations; preserve historyValue.
       const snapshot = machineResult.machine.resolveState({
         value: currentSnapshot.value,
         context: currentSnapshot.context,
+        historyValue: currentSnapshot.historyValue,
       });
       const [nextSnapshot, executableActions] = transition(machineResult.machine, snapshot, {
         type: eventName,

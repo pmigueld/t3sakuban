@@ -11629,6 +11629,7 @@
   "77e9a62496ca0181": "Nie udało się zastosować propozycji",
   "b3afc0cf605c7034": "Specyfikacja zmieniła się w międzyczasie",
   "1fed8cecfe9f383a": ["Plik ", ["path"], " zmienił się od czasu otwarcia. Przejrzyj propozycję ponownie."],
+  "95a29f059276fef5": "Pominięto podgląd zmian dla dużego pliku",
   "1f4870968ab5ea52": "(usunięto)",
   "4a4ed15bc2879b59": {
     "t": "Plural",

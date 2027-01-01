@@ -10898,6 +10898,7 @@
   "77e9a62496ca0181": "Não foi possível aplicar a proposta",
   "b3afc0cf605c7034": "A spec mudou nesse meio-tempo",
   "1fed8cecfe9f383a": [["path"], " foi editado desde que você o abriu. Revise a proposta novamente."],
+  "95a29f059276fef5": "Prévia de diff omitida para arquivo grande",
   "1f4870968ab5ea52": "(excluído)",
   "4a4ed15bc2879b59": {
     "t": "Plural",

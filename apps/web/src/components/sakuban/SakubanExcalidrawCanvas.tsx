@@ -118,43 +118,52 @@ export default function SakubanExcalidrawCanvas({
   const lastSceneVersionRef = useRef<number>(0);
   const lastBackgroundRef = useRef<string | null>(null);
   const changeRevisionRef = useRef<number>(0);
+  const loadedKeyRef = useRef<string | null>(null);
   const notifyReady = useEffectEvent((version: number) => {
     onReady?.(version);
   });
 
   const [fetchedState, setFetchedState] = useState<LoadState | null>(null);
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Fetch and decode embedded Excalidraw scene from the PNG URL whenever the selected diagram changes.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Fetch and decode embedded Excalidraw scene from the PNG URL once per diagram key.
   useEffect(() => {
-    lastBackgroundRef.current = null;
-    changeRevisionRef.current = 0;
+    if (loadedKeyRef.current === diagramKey) return;
     if (initialPngUrl === null) {
+      loadedKeyRef.current = diagramKey;
       lastSceneVersionRef.current = 0;
-      notifyReady(0);
+      lastBackgroundRef.current = null;
+      notifyReady(changeRevisionRef.current);
       return;
     }
 
     const controller = new AbortController();
     let previewUrl: string | undefined;
+    let settled = false;
 
     void fetchDiagramScene(initialPngUrl, controller.signal).then((outcome) => {
       if (outcome.ok && outcome.mode === "readonly-image") {
         previewUrl = outcome.previewUrl;
-        if (controller.signal.aborted) URL.revokeObjectURL(previewUrl);
-        else setFetchedState({ status: "readonly-image", key: diagramKey, previewUrl });
+        if (controller.signal.aborted) {
+          URL.revokeObjectURL(previewUrl);
+          return;
+        }
+        settled = true;
+        loadedKeyRef.current = diagramKey;
+        setFetchedState({ status: "readonly-image", key: diagramKey, previewUrl });
         return;
       }
       if (controller.signal.aborted) return;
+      settled = true;
       if (outcome.ok) {
+        loadedKeyRef.current = diagramKey;
         lastSceneVersionRef.current = outcome.version;
         lastBackgroundRef.current = null;
-        changeRevisionRef.current = 0;
         setFetchedState({
           status: "ready",
           key: diagramKey,
           initialData: outcome.initialData,
         });
-        notifyReady(0);
+        notifyReady(changeRevisionRef.current);
       } else {
         setFetchedState({
           status: "error",
@@ -166,6 +175,9 @@ export default function SakubanExcalidrawCanvas({
 
     return () => {
       controller.abort();
+      if (!settled && loadedKeyRef.current === diagramKey) {
+        loadedKeyRef.current = null;
+      }
       if (previewUrl) URL.revokeObjectURL(previewUrl);
     };
   }, [diagramKey, initialPngUrl, gt]);

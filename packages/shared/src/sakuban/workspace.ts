@@ -326,13 +326,18 @@ export function resolveLink(
           ? "statechart"
           : null);
     if (kind) {
+      const rawQuery = link.chapter.slice(prefix?.[0].length ?? 0).trim();
       const query = target.slice(prefix?.[0].length ?? 0).trim();
       if (!query) return { kind: "broken" };
       const suffix = kind === "diagram" ? /(?:\.excalidraw)?\.png$/ : /\.machine\.json$/;
       const base = query.replace(suffix, "");
       const slug = slugify(base);
       const artifacts = ws.artifacts.filter((a) => a.kind === kind);
-      const exact = artifacts.filter((a) => a.path.toLowerCase() === query);
+      const exactLiteral = artifacts.filter((a) => a.path === rawQuery);
+      const exact =
+        exactLiteral.length > 0
+          ? exactLiteral
+          : artifacts.filter((a) => a.path.toLowerCase() === query);
       const matches =
         exact.length > 0 || query.includes("/")
           ? exact

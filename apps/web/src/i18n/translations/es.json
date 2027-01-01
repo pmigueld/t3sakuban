@@ -10936,6 +10936,7 @@
   "77e9a62496ca0181": "No se pudo aplicar la propuesta",
   "b3afc0cf605c7034": "La spec cambió mientras tanto",
   "1fed8cecfe9f383a": [["path"], " se editó después de que lo abrieras. Vuelve a revisar la propuesta."],
+  "95a29f059276fef5": "Vista previa de diferencias omitida para archivo grande",
   "1f4870968ab5ea52": "(eliminado)",
   "4a4ed15bc2879b59": {
     "t": "Plural",

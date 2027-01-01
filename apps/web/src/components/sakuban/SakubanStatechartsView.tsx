@@ -73,6 +73,7 @@ export interface SakubanStatechartsViewProps {
   readonly onNavigateToSection: (sectionRef: string) => void;
   readonly onWorkspaceMutated: () => void;
   readonly onRegisterFlush?: (flush: (() => Promise<boolean>) | null) => void;
+  readonly onRegisterDiscard?: (discard: (() => void) | null) => void;
   readonly onDirtyChange?: ((dirty: boolean) => void) | undefined;
 }
 
@@ -141,6 +142,7 @@ interface StatechartEditorPaneProps {
   readonly onWorkspaceMutated: () => void;
   readonly onDeleted: () => void;
   readonly onRegisterFlush?: ((flush: (() => Promise<boolean>) | null) => void) | undefined;
+  readonly onRegisterDiscard?: ((discard: (() => void) | null) => void) | undefined;
   readonly onDirtyChange?: ((dirty: boolean) => void) | undefined;
 }
 
@@ -155,6 +157,7 @@ function StatechartEditorPane({
   onWorkspaceMutated,
   onDeleted,
   onRegisterFlush,
+  onRegisterDiscard,
   onDirtyChange,
 }: StatechartEditorPaneProps) {
   const gt = useGT();
@@ -221,6 +224,7 @@ function StatechartEditorPane({
         };
       }
       onWorkspaceMutated();
+      readQuery.refresh();
       return {
         type: "SAVE_OK",
         savedHash: payload.artifact.hash,
@@ -271,15 +275,15 @@ function StatechartEditorPane({
     });
   }, [controller, readQuery.data]);
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- register flush callback with parent for tab switches and run launches
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- register flush and discard callbacks with parent for tab switches and run launches
   useEffect(() => {
-    if (!onRegisterFlush) return;
-    const flush = () => controller.flush();
-    onRegisterFlush(flush);
+    onRegisterFlush?.(() => controller.flush());
+    onRegisterDiscard?.(() => controller.dispatch({ type: "DISCARD" }));
     return () => {
-      onRegisterFlush(null);
+      onRegisterFlush?.(null);
+      onRegisterDiscard?.(null);
     };
-  }, [controller, onRegisterFlush]);
+  }, [controller, onRegisterFlush, onRegisterDiscard]);
 
   const [isDeleting, setIsDeleting] = useState(false);
 
@@ -345,6 +349,8 @@ function StatechartEditorPane({
     });
     setIsDeleting(false);
     if (AsyncResult.isSuccess(result) && result.value.status === "ok") {
+      controller.dispatch({ type: "DISCARD" });
+      onDirtyChange?.(false);
       onDeleted();
       onWorkspaceMutated();
     } else if (AsyncResult.isSuccess(result) && result.value.status === "conflict") {
@@ -619,6 +625,7 @@ export function SakubanStatechartsView({
   onNavigateToSection,
   onWorkspaceMutated,
   onRegisterFlush,
+  onRegisterDiscard,
   onDirtyChange,
 }: SakubanStatechartsViewProps) {
   const gt = useGT();
@@ -629,17 +636,41 @@ export function SakubanStatechartsView({
     ) ?? EMPTY_EDITORS;
   const writeStatechart = useAtomCommand(sakubanEnvironment.writeStatechart);
   const paneFlushRef = useRef<(() => Promise<boolean>) | null>(null);
+  const paneDiscardRef = useRef<(() => void) | null>(null);
   const registerPaneFlush = useStableCallback((flush: (() => Promise<boolean>) | null) => {
     paneFlushRef.current = flush;
     onRegisterFlush?.(flush);
   });
+  const registerPaneDiscard = useStableCallback((discard: (() => void) | null) => {
+    paneDiscardRef.current = discard;
+    onRegisterDiscard?.(discard);
+  });
 
   const statecharts = listSpecArtifactsByKind(workspace, "statechart");
-  const activeArtifact =
-    (selectedPath ? statecharts.find((artifact) => artifact.path === selectedPath) : null) ??
-    statecharts[0] ??
-    null;
-  const activePath = activeArtifact?.path ?? null;
+  const scope = JSON.stringify([environmentId, projectId, workspaceRoot, specDir]);
+  const [pinned, setPinned] = useState<{ readonly scope: string; readonly path: string } | null>(
+    () => {
+      const initial = selectedPath ?? statecharts[0]?.path ?? null;
+      return initial ? { scope, path: initial } : null;
+    },
+  );
+  if (selectedPath === null && (pinned === null || pinned.scope !== scope) && statecharts[0]) {
+    setPinned({ scope, path: statecharts[0].path });
+  }
+  const activePath =
+    selectedPath ?? (pinned?.scope === scope ? pinned.path : null) ?? statecharts[0]?.path ?? null;
+  const activeArtifact: SpecArtifactDescriptor | null = activePath
+    ? (statecharts.find((artifact) => artifact.path === activePath) ?? {
+        kind: "statechart",
+        path: activePath,
+        name: statechartNameFromPath(activePath),
+        hash: "",
+        contextHash: "",
+        summaryText: "",
+        sizeBytes: 0,
+        mtimeMs: 0,
+      })
+    : null;
 
   const [isCreating, setIsCreating] = useState(false);
   const [newName, setNewName] = useState("");
@@ -648,20 +679,32 @@ export function SakubanStatechartsView({
 
   const backlinks = activePath ? findArtifactBacklinks(workspace, "statechart", activePath) : [];
 
+  const selectPath = (nextPath: string | null) => {
+    setPinned(nextPath ? { scope, path: nextPath } : null);
+    onSelectPath(nextPath);
+  };
+
   const flushOrConfirmDiscard = async (): Promise<boolean> => {
     const ok = paneFlushRef.current ? await paneFlushRef.current() : true;
-    if (ok) return true;
-    return (
+    if (ok) {
+      onDirtyChange?.(false);
+      return true;
+    }
+    const discard =
       (await requestConfirmDialog(gt`Discard unsaved changes? Your changes could not be saved.`, {
         variant: "destructive",
-      })) ?? false
-    );
+      })) ?? false;
+    if (discard) {
+      paneDiscardRef.current?.();
+      onDirtyChange?.(false);
+    }
+    return discard;
   };
 
   const handleSelectStatechart = async (nextPath: string) => {
     if (nextPath === activePath) return;
     if (!(await flushOrConfirmDiscard())) return;
-    onSelectPath(nextPath);
+    selectPath(nextPath);
   };
 
   const handleCreateSubmit = async () => {
@@ -684,7 +727,7 @@ export function SakubanStatechartsView({
     if (AsyncResult.isSuccess(result) && result.value.status === "ok") {
       setIsCreating(false);
       setNewName("");
-      onSelectPath(path);
+      selectPath(path);
       onWorkspaceMutated();
     }
   };
@@ -864,8 +907,11 @@ export function SakubanStatechartsView({
           canWrite={canWrite}
           availableEditors={availableEditors}
           onWorkspaceMutated={onWorkspaceMutated}
-          onDeleted={() => onSelectPath(null)}
+          onDeleted={() =>
+            selectPath(statecharts.find((item) => item.path !== activeArtifact.path)?.path ?? null)
+          }
           onRegisterFlush={registerPaneFlush}
+          onRegisterDiscard={registerPaneDiscard}
           onDirtyChange={onDirtyChange}
         />
       ) : (

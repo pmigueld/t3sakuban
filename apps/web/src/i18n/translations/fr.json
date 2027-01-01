@@ -10993,6 +10993,7 @@
   "77e9a62496ca0181": "Impossible d’appliquer la proposition",
   "b3afc0cf605c7034": "La spec a changé entre-temps",
   "1fed8cecfe9f383a": [["path"], " a été modifié depuis que vous l’avez ouvert. Relisez la proposition."],
+  "95a29f059276fef5": "Aperçu du diff omis pour un fichier volumineux",
   "1f4870968ab5ea52": "(supprimé)",
   "4a4ed15bc2879b59": {
     "t": "Plural",

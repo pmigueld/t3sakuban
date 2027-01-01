@@ -56,6 +56,8 @@ const isStatechart = (path: string) => path.endsWith(".machine.json");
 
 const NO_FILES = [] as const;
 const CONTEXT_LINES = 2;
+const MAX_DIFF_PREVIEW_CHARS = 100_000;
+const MAX_DIFF_PREVIEW_LINES = 1_500;
 
 interface DiffRow {
   readonly id: string;
@@ -65,14 +67,29 @@ interface DiffRow {
 
 const terminated = (text: string) => (text === "" || text.endsWith("\n") ? text : `${text}\n`);
 
-function diffRows(before: string, after: string): DiffRow[] {
+function countLines(text: string): number {
+  let count = 0;
+  for (let i = 0; i < text.length; i++) {
+    if (text.charCodeAt(i) === 10) count += 1;
+  }
+  return count;
+}
+
+function diffRows(before: string, after: string): DiffRow[] | null {
   const oldText = terminated(before);
-  const { hunks } = structuredPatch("", "", oldText, terminated(after), "", "", {
+  const newText = terminated(after);
+  if (oldText.length + newText.length > MAX_DIFF_PREVIEW_CHARS) return null;
+  const oldLineCount = countLines(oldText);
+  const newLineCount = countLines(newText);
+  if (oldLineCount > MAX_DIFF_PREVIEW_LINES || newLineCount > MAX_DIFF_PREVIEW_LINES) return null;
+  const patch = structuredPatch("", "", oldText, newText, "", "", {
     context: CONTEXT_LINES,
+    maxEditLength: MAX_DIFF_PREVIEW_LINES,
   });
+  if (!patch) return null;
   const rows: DiffRow[] = [];
   let shownTo = 0;
-  for (const hunk of hunks) {
+  for (const hunk of patch.hunks) {
     if (hunk.oldStart > shownTo + 1) {
       rows.push({ id: `gap-${hunk.oldStart}`, kind: "gap", line: "" });
     }
@@ -82,7 +99,6 @@ function diffRows(before: string, after: string): DiffRow[] {
     });
     shownTo = Math.max(shownTo, hunk.oldStart + hunk.oldLines - 1);
   }
-  const oldLineCount = oldText.split("\n").length - 1;
   if (rows.length > 0 && shownTo < oldLineCount) {
     rows.push({ id: "gap-end", kind: "gap", line: "" });
   }
@@ -96,9 +112,17 @@ export function DiffPreview({
   readonly before: string;
   readonly after: string;
 }) {
+  const rows = diffRows(before, after);
+  if (rows === null) {
+    return (
+      <div className="rounded-md bg-muted/30 px-2.5 py-2 text-xs text-muted-foreground">
+        <T>Diff preview omitted for large file</T>
+      </div>
+    );
+  }
   return (
     <div className="max-h-64 overflow-y-auto rounded-md bg-muted/30 py-1 font-mono text-2xs leading-relaxed">
-      {diffRows(before, after).map((row) =>
+      {rows.map((row) =>
         row.kind === "gap" ? (
           <div key={row.id} aria-hidden className="px-2 text-muted-foreground/60 select-none">
             ⋯
