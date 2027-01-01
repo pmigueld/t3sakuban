@@ -27,6 +27,7 @@ export type SpecSaveResult<T> =
 type UserEvent<T> =
   | { type: "EDIT"; value: T; equals?: (a: T, b: T) => boolean }
   | { type: "REMOTE_SYNC"; hash: string | null; value: T }
+  | { type: "REBASE"; savedHash: string | null }
   | { type: "ACCEPT_REMOTE" }
   | { type: "DISCARD" };
 
@@ -105,6 +106,18 @@ export function transitionSpecEditSession<T>(
       if (state.kind === "dirty" || state.kind === "conflict")
         return { ...state, remoteHash: event.hash, remoteValue: event.value };
       return state;
+    case "REBASE":
+      if (state.kind !== "dirty" && state.kind !== "conflict") return state;
+      return {
+        kind: "dirty",
+        path,
+        savedHash: event.savedHash,
+        savedValue:
+          "remoteValue" in state && state.remoteHash === event.savedHash
+            ? state.remoteValue
+            : savedValue,
+        draftValue,
+      };
     case "ACCEPT_REMOTE":
       return "remoteHash" in state && "remoteValue" in state
         ? createSpecEditSession({
@@ -145,7 +158,8 @@ export class SpecSaveController<T> {
 
   readonly getState = () => this.state;
   readonly subscribe = (listener: () => void) => {
-    if (!this.disposed) this.listeners.add(listener);
+    this.disposed = false;
+    this.listeners.add(listener);
     return () => {
       this.listeners.delete(listener);
     };
@@ -162,11 +176,15 @@ export class SpecSaveController<T> {
     this.dispatch({ type: "EDIT", value, equals: this.options.equals ?? Object.is });
   }
 
+  rebaseSavedHash(savedHash: string | null): void {
+    this.dispatch({ type: "REBASE", savedHash });
+  }
+
   dispatch(event: UserEvent<T>) {
     if (this.disposed) return;
     this.apply(event);
     if (event.type === "REMOTE_SYNC") return;
-    this.cancelTimer();
+    this.pause();
     const delay = this.options.debounceMs ?? 0;
     if (this.state.kind === "dirty" && delay > 0 && !this.disposed) {
       // oxlint-disable-next-line effecttsgo/global-timers -- Client edits are debounced outside an Effect runtime.
@@ -176,13 +194,13 @@ export class SpecSaveController<T> {
     }
   }
 
-  private cancelTimer() {
+  pause(): void {
     if (this.timer !== undefined) clearTimeout(this.timer);
     this.timer = undefined;
   }
 
   flush(): Promise<boolean> {
-    this.cancelTimer();
+    this.pause();
     if (this.pending) return this.pending;
     if (this.disposed || this.state.kind !== "dirty")
       return Promise.resolve(this.state.kind === "clean");
@@ -196,7 +214,7 @@ export class SpecSaveController<T> {
   private async drain(): Promise<boolean> {
     try {
       while (!this.disposed && this.state.kind === "dirty") {
-        this.cancelTimer();
+        this.pause();
         const { path, savedHash, draftValue } = this.state;
         this.apply({ type: "SAVE_START" });
         let result: SpecSaveResult<T>;
@@ -219,7 +237,7 @@ export class SpecSaveController<T> {
 
   dispose() {
     this.disposed = true;
-    this.cancelTimer();
+    this.pause();
     this.listeners.clear();
   }
 }

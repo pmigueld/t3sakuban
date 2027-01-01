@@ -1,6 +1,7 @@
 import "@excalidraw/excalidraw/index.css";
 
 import { Excalidraw, exportToBlob, getSceneVersion, loadFromBlob } from "@excalidraw/excalidraw";
+import { extractExcalidrawPngEnvelope } from "@t3tools/shared/sakuban";
 import { T, useGT, Var } from "gt-react";
 import {
   useEffect,
@@ -20,8 +21,13 @@ type ExcalidrawProps = ComponentProps<typeof Excalidraw>;
 type ExcalidrawApi = Parameters<NonNullable<ExcalidrawProps["excalidrawAPI"]>>[0];
 type InitialData = NonNullable<ExcalidrawProps["initialData"]>;
 type SceneElements = Parameters<typeof getSceneVersion>[0];
+type SceneAppState = Parameters<NonNullable<ExcalidrawProps["onChange"]>>[1];
 
 export interface SakubanExcalidrawCanvasHandle {
+  readonly exportPngBlob: () => Promise<{
+    readonly blob: Blob;
+    readonly sceneVersion: number;
+  } | null>;
   readonly exportPngBase64: () => Promise<{
     readonly pngBase64: string;
     readonly sceneVersion: number;
@@ -51,6 +57,7 @@ async function blobToRawBase64(blob: Blob): Promise<string> {
 
 type LoadState =
   | { readonly status: "loading"; readonly key: string }
+  | { readonly status: "readonly-image"; readonly key: string; readonly previewUrl: string }
   | { readonly status: "ready"; readonly key: string; readonly initialData: InitialData }
   | { readonly status: "error"; readonly key: string; readonly message: string };
 
@@ -58,7 +65,13 @@ async function fetchDiagramScene(
   url: string,
   signal: AbortSignal,
 ): Promise<
-  | { readonly ok: true; readonly initialData: InitialData; readonly version: number }
+  | { readonly ok: true; readonly mode: "readonly-image"; readonly previewUrl: string }
+  | {
+      readonly ok: true;
+      readonly mode: "scene";
+      readonly initialData: InitialData;
+      readonly version: number;
+    }
   | { readonly ok: false; readonly message: string }
 > {
   try {
@@ -66,11 +79,16 @@ async function fetchDiagramScene(
     if (!response.ok) {
       return { ok: false, message: `HTTP ${response.status}` };
     }
-    const blob = await response.blob();
-    const restored = await loadFromBlob(blob, null, null);
+    const bytes = new Uint8Array(await response.arrayBuffer());
+    const pngBlob = new Blob([bytes], { type: "image/png" });
+    if (extractExcalidrawPngEnvelope(bytes) === null) {
+      return { ok: true, mode: "readonly-image", previewUrl: URL.createObjectURL(pngBlob) };
+    }
+    const restored = await loadFromBlob(pngBlob, null, null);
     const version = getSceneVersion(restored.elements);
     return {
       ok: true,
+      mode: "scene",
       version,
       initialData: {
         elements: restored.elements,
@@ -98,6 +116,8 @@ export default function SakubanExcalidrawCanvas({
   const gt = useGT();
   const apiRef = useRef<ExcalidrawApi | null>(null);
   const lastSceneVersionRef = useRef<number>(0);
+  const lastBackgroundRef = useRef<string | null>(null);
+  const changeRevisionRef = useRef<number>(0);
   const notifyReady = useEffectEvent((version: number) => {
     onReady?.(version);
   });
@@ -106,6 +126,8 @@ export default function SakubanExcalidrawCanvas({
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Fetch and decode embedded Excalidraw scene from the PNG URL whenever the selected diagram changes.
   useEffect(() => {
+    lastBackgroundRef.current = null;
+    changeRevisionRef.current = 0;
     if (initialPngUrl === null) {
       lastSceneVersionRef.current = 0;
       notifyReady(0);
@@ -113,17 +135,26 @@ export default function SakubanExcalidrawCanvas({
     }
 
     const controller = new AbortController();
+    let previewUrl: string | undefined;
 
     void fetchDiagramScene(initialPngUrl, controller.signal).then((outcome) => {
+      if (outcome.ok && outcome.mode === "readonly-image") {
+        previewUrl = outcome.previewUrl;
+        if (controller.signal.aborted) URL.revokeObjectURL(previewUrl);
+        else setFetchedState({ status: "readonly-image", key: diagramKey, previewUrl });
+        return;
+      }
       if (controller.signal.aborted) return;
       if (outcome.ok) {
         lastSceneVersionRef.current = outcome.version;
+        lastBackgroundRef.current = null;
+        changeRevisionRef.current = 0;
         setFetchedState({
           status: "ready",
           key: diagramKey,
           initialData: outcome.initialData,
         });
-        notifyReady(outcome.version);
+        notifyReady(0);
       } else {
         setFetchedState({
           status: "error",
@@ -135,6 +166,7 @@ export default function SakubanExcalidrawCanvas({
 
     return () => {
       controller.abort();
+      if (previewUrl) URL.revokeObjectURL(previewUrl);
     };
   }, [diagramKey, initialPngUrl, gt]);
 
@@ -145,42 +177,60 @@ export default function SakubanExcalidrawCanvas({
         ? fetchedState
         : { status: "loading", key: diagramKey };
 
-  const handleChange = (elements: SceneElements) => {
+  const handleChange = (elements: SceneElements, appState: SceneAppState) => {
     const version = getSceneVersion(elements);
-    if (version === lastSceneVersionRef.current) return;
+    const background = appState.viewBackgroundColor;
+    if (lastBackgroundRef.current === null) {
+      lastBackgroundRef.current = background;
+    }
+    const versionChanged = version !== lastSceneVersionRef.current;
+    const backgroundChanged = background !== lastBackgroundRef.current;
+    if (!versionChanged && !backgroundChanged) return;
     lastSceneVersionRef.current = version;
-    onSceneChange?.(version);
+    lastBackgroundRef.current = background;
+    changeRevisionRef.current += 1;
+    onSceneChange?.(changeRevisionRef.current);
   };
 
-  useImperativeHandle(
-    canvasRef,
-    () => ({
+  useImperativeHandle(canvasRef, () => {
+    const exportPngBlob = async () => {
+      if (loadState.status !== "ready") return null;
+      const api = apiRef.current;
+      if (!api) return null;
+      const elements = api.getSceneElements();
+      const sceneVersion = changeRevisionRef.current;
+      const appState = api.getAppState();
+      const files = api.getFiles();
+      const blob = await exportToBlob({
+        elements,
+        appState: {
+          ...appState,
+          exportScale: 1,
+          exportEmbedScene: true,
+          exportWithBackground: true,
+          theme,
+        },
+        files,
+        maxWidthOrHeight: 2000,
+        mimeType: "image/png",
+      });
+      return { blob, sceneVersion };
+    };
+    return {
+      exportPngBlob,
       exportPngBase64: async () => {
-        const api = apiRef.current;
-        if (!api) return null;
-        const elements = api.getSceneElements();
-        const appState = api.getAppState();
-        const files = api.getFiles();
-        const blob = await exportToBlob({
-          elements,
-          appState: {
-            ...appState,
-            exportEmbedScene: true,
-            exportWithBackground: true,
-            theme,
-          },
-          files,
-          mimeType: "image/png",
-        });
-        const pngBase64 = await blobToRawBase64(blob);
-        return {
-          pngBase64,
-          sceneVersion: getSceneVersion(elements),
-        };
+        const result = await exportPngBlob();
+        if (!result) return null;
+        return { pngBase64: await blobToRawBase64(result.blob), sceneVersion: result.sceneVersion };
       },
-    }),
-    [theme],
-  );
+    };
+  }, [theme, loadState.status]);
+
+  if (loadState.status === "readonly-image") {
+    return (
+      <img className="h-full w-full object-contain" src={loadState.previewUrl} alt={diagramKey} />
+    );
+  }
 
   if (loadState.status === "loading" || loadState.key !== diagramKey) {
     return (

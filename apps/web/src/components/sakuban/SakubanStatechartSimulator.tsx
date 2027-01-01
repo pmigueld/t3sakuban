@@ -91,14 +91,21 @@ function buildMachine(
   for (const name of actions) {
     actionImpls[name] = () => {};
   }
-  return createMachine(config as Parameters<typeof createMachine>[0], {
-    guards: guardImpls,
-    actions: actionImpls,
-  });
+  return createMachine(
+    { ...(config as Parameters<typeof createMachine>[0]), options: { maxIterations: 1000 } },
+    {
+      guards: guardImpls,
+      actions: actionImpls,
+    },
+  );
 }
 
 type MachineInstance = ReturnType<typeof buildMachine>;
 type MachineSnapshot = ReturnType<typeof initialTransition<MachineInstance>>[0];
+
+function checkSnapshot(snapshot: MachineSnapshot) {
+  if (snapshot.status === "error") throw snapshot.error;
+}
 
 export default function SakubanStatechartSimulator({
   config,
@@ -114,6 +121,7 @@ export default function SakubanStatechartSimulator({
     try {
       const machine = buildMachine(config, guards, actions, guardValues);
       const [initialSnapshot] = initialTransition(machine);
+      checkSnapshot(initialSnapshot);
       return { ok: true as const, machine, initialSnapshot };
     } catch (error) {
       return {
@@ -169,9 +177,15 @@ export default function SakubanStatechartSimulator({
   const handleTriggerEvent = (eventName: string) => {
     if (!currentSnapshot) return;
     try {
-      const [nextSnapshot, executableActions] = transition(machineResult.machine, currentSnapshot, {
+      // XState consults the snapshot's machine for guard implementations.
+      const snapshot = machineResult.machine.resolveState({
+        value: currentSnapshot.value,
+        context: currentSnapshot.context,
+      });
+      const [nextSnapshot, executableActions] = transition(machineResult.machine, snapshot, {
         type: eventName,
       });
+      checkSnapshot(nextSnapshot);
       const entryId = activeSession.trace.length + 1;
       const actionCounts = new Map<string, number>();
       const firedActions = executableActions
@@ -237,7 +251,7 @@ export default function SakubanStatechartSimulator({
   };
 
   return (
-    <div className="flex flex-col gap-4">
+    <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto">
       <div className="rounded-md border border-border bg-card p-4">
         <MermaidDiagram source={mermaidSource} onExpand={setExpanded} />
         {expanded ? (

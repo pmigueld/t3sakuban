@@ -84,7 +84,14 @@ import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 
-import { createPendingAttachmentId, resolveAttachmentPath } from "../attachmentStore.ts";
+import {
+  createPendingAttachmentId,
+  parseThreadSegmentFromAttachmentId,
+  PENDING_ATTACHMENT_THREAD_SEGMENT,
+  removeAttachmentFiles,
+  resolveAttachmentPath,
+  resolveAttachmentPathById,
+} from "../attachmentStore.ts";
 import * as ServerConfig from "../config.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as ProcessRunner from "../processRunner.ts";
@@ -97,7 +104,16 @@ const HISTORY_LIMIT = 40;
 const GIT_TIMEOUT = "30 seconds";
 const MAX_SCENE_BYTES = 16 * 1024 * 1024;
 const MAX_STATECHART_BYTES = 1024 * 1024;
-const MAX_ATTACHMENT_COPIES = 10;
+const MAX_GIT_CHAPTER_BYTES = 8 * 1024 * 1024;
+const MAX_ARTIFACT_BYTES = {
+  diagram: PROVIDER_SEND_TURN_MAX_IMAGE_BYTES,
+  statechart: MAX_STATECHART_BYTES,
+} satisfies Record<SakubanArtifactKind, number>;
+const MAX_CACHED_DIAGRAMS = 256;
+/** Same as `maxBatchThreads`, the most threads one launch can start. */
+const MAX_ATTACHMENT_COPIES = 20;
+/** Same as `IMAGE_ATTACHMENT_MAX_EDGE` in client-runtime, which explains the provider limit. */
+const MAX_ATTACHMENT_EDGE = 2000;
 
 const SakubanConfigSchema = Schema.Struct({
   specDir: Schema.optional(Schema.String),
@@ -197,6 +213,7 @@ function parseSpecRelPath(
 function readExcalidrawScene(bytes: Uint8Array): unknown {
   const envelope = extractExcalidrawPngEnvelope(bytes);
   if (envelope === null) return null;
+  if (envelope.kind === "text" && envelope.text.length > MAX_SCENE_BYTES) return null;
   try {
     return JSON.parse(
       envelope.kind === "text"
@@ -208,6 +225,11 @@ function readExcalidrawScene(bytes: Uint8Array): unknown {
   } catch {
     return null;
   }
+}
+
+function isAttachablePng(bytes: Uint8Array): boolean {
+  const size = parsePngDimensions(bytes);
+  return size !== null && Math.max(size.width, size.height) <= MAX_ATTACHMENT_EDGE;
 }
 
 interface ArtifactSource {
@@ -504,31 +526,38 @@ const make = Effect.gen(function* () {
     readonly absPath: string;
     readonly kind: SpecEntryKind;
   }): Effect.fn.Return<
-    { readonly artifact: SakubanSpecArtifact; readonly bytes: Uint8Array } | null,
+    {
+      readonly artifact: SakubanSpecArtifact;
+      readonly bytes: Uint8Array;
+      readonly info: FileSystem.File.Info;
+    } | null,
     SakubanOperationError
   > {
     const { specDir, relPath, absPath, kind } = target;
     if (kind === "chapter") return null;
     const exists = yield* fileSystem.exists(absPath).pipe(Effect.orElseSucceed(() => false));
     if (!exists) return null;
-    const [bytes, info] = yield* Effect.all([
-      fileSystem.readFile(absPath),
-      fileSystem.stat(absPath),
-    ]).pipe(
-      Effect.mapError(
-        (cause) =>
-          new SakubanOperationError({
-            message: `Failed to read ${kind} '${relPath}'.`,
-            code: "io_error",
-            cause,
-          }),
-      ),
-    );
+    const toReadError = (cause: unknown) =>
+      new SakubanOperationError({
+        message: `Failed to read ${kind} '${relPath}'.`,
+        code: "io_error",
+        cause,
+      });
+    // Stat first: it bounds the read, and a write in between leaves older metadata that the
+    // diagram cache will not match again.
+    const info = yield* fileSystem.stat(absPath).pipe(Effect.mapError(toReadError));
+    if (Number(info.size) > MAX_ARTIFACT_BYTES[kind]) {
+      return yield* new SakubanOperationError({
+        message: `The ${kind} '${relPath}' is larger than ${MAX_ARTIFACT_BYTES[kind] / 1024 / 1024} MiB.`,
+        code: "artifact_too_large",
+      });
+    }
+    const bytes = yield* fileSystem.readFile(absPath).pipe(Effect.mapError(toReadError));
     const mtimeMs = Option.match(info.mtime, {
       onNone: () => 0,
       onSome: (date) => date.getTime(),
     });
-    return { artifact: describeArtifact({ specDir, relPath, kind, bytes, mtimeMs }), bytes };
+    return { artifact: describeArtifact({ specDir, relPath, kind, bytes, mtimeMs }), bytes, info };
   });
 
   const writeFileAtomic = Effect.fnUntraced(function* (
@@ -562,11 +591,22 @@ const make = Effect.gen(function* () {
     );
   });
 
-  const listSpecEntries = Effect.fnUntraced(function* (
-    specRoot: string,
-  ): Effect.fn.Return<Array<SpecEntry>, SakubanOperationError> {
+  /** A missing spec directory does not escape; a symlink out of the workspace does. */
+  const specDirEscapes = Effect.fnUntraced(function* (workspaceRoot: string, specDir: string) {
+    const specRoot = path.resolve(workspaceRoot, specDir);
     const exists = yield* fileSystem.exists(specRoot).pipe(Effect.orElseSucceed(() => false));
-    if (!exists) return [];
+    if (!exists) return false;
+    const realWorkspaceRoot = yield* realPathOrFallback(workspaceRoot);
+    return !isContainedIn(path, realWorkspaceRoot, yield* realPathOrFallback(specRoot));
+  });
+
+  const listSpecEntries = Effect.fnUntraced(function* (
+    workspaceRoot: string,
+    specDir: string,
+  ): Effect.fn.Return<Array<SpecEntry>, SakubanOperationError> {
+    const specRoot = path.resolve(workspaceRoot, specDir);
+    const exists = yield* fileSystem.exists(specRoot).pipe(Effect.orElseSucceed(() => false));
+    if (!exists || (yield* specDirEscapes(workspaceRoot, specDir))) return [];
     const realSpecRoot = yield* realPathOrFallback(specRoot);
     const visitedDirs = new Set<string>([realSpecRoot]);
     const results: Array<SpecEntry> = [];
@@ -610,25 +650,32 @@ const make = Effect.gen(function* () {
   });
 
   const collectTextFiles = Effect.fnUntraced(function* (
-    specRoot: string,
+    workspaceRoot: string,
+    specDir: string,
     kinds: ReadonlyArray<"chapter" | "statechart">,
   ) {
     const files: Array<SakubanSpecFile> = [];
-    for (const { absPath, relPath, kind } of yield* listSpecEntries(specRoot)) {
+    const oversizedPaths: Array<string> = [];
+    for (const { absPath, relPath, kind } of yield* listSpecEntries(workspaceRoot, specDir)) {
       if (kind === "diagram" || !kinds.includes(kind)) continue;
+      if (kind === "statechart") {
+        const info = yield* fileSystem.stat(absPath).pipe(Effect.orElseSucceed(() => null));
+        if (info !== null && Number(info.size) > MAX_STATECHART_BYTES) {
+          oversizedPaths.push(relPath);
+          continue;
+        }
+      }
       const file = yield* readSpecFile(absPath, relPath);
       if (file !== null) files.push(file);
     }
-    return files;
+    return { files, oversizedPaths };
   });
 
   const diagramMetadataCache = new Map<
     string,
     {
-      readonly mtimeMs: number;
-      readonly sizeBytes: number;
+      readonly ino: bigint | null;
       readonly specDir: string;
-      readonly relPath: string;
       readonly artifact: SakubanSpecArtifact;
     }
   >();
@@ -639,6 +686,13 @@ const make = Effect.gen(function* () {
     readonly absPath: string;
     readonly kind: SpecEntryKind;
   }): Effect.fn.Return<SakubanSpecArtifact | null, SakubanOperationError> {
+    // One oversized file must not fail the whole workspace read.
+    const readListed = readArtifact(target).pipe(
+      Effect.catchIf(
+        (error) => error.code === "artifact_too_large",
+        () => Effect.succeed(null),
+      ),
+    );
     if (target.kind === "diagram") {
       const info = yield* fileSystem.stat(target.absPath).pipe(Effect.orElseSucceed(() => null));
       if (info === null) {
@@ -653,36 +707,38 @@ const make = Effect.gen(function* () {
       const cached = diagramMetadataCache.get(target.absPath);
       if (
         cached !== undefined &&
-        cached.mtimeMs === mtimeMs &&
-        cached.sizeBytes === sizeBytes &&
+        cached.ino === Option.getOrNull(info.ino) &&
+        cached.artifact.mtimeMs === mtimeMs &&
+        cached.artifact.sizeBytes === sizeBytes &&
         cached.specDir === target.specDir &&
-        cached.relPath === target.relPath
+        cached.artifact.path === target.relPath
       ) {
+        // Insertion order is the eviction order, so move the entry to the end.
+        diagramMetadataCache.delete(target.absPath);
+        diagramMetadataCache.set(target.absPath, cached);
         return cached.artifact;
       }
-      const read = yield* readArtifact(target);
+      diagramMetadataCache.delete(target.absPath);
+      const read = yield* readListed;
       if (read === null) return null;
-      if (diagramMetadataCache.size >= 256) {
+      if (diagramMetadataCache.size >= MAX_CACHED_DIAGRAMS) {
         const oldestKey = diagramMetadataCache.keys().next().value;
         if (oldestKey !== undefined) diagramMetadataCache.delete(oldestKey);
       }
       diagramMetadataCache.set(target.absPath, {
-        mtimeMs: read.artifact.mtimeMs,
-        sizeBytes: read.artifact.sizeBytes,
+        ino: Option.getOrNull(read.info.ino),
         specDir: target.specDir,
-        relPath: target.relPath,
         artifact: read.artifact,
       });
       return read.artifact;
     }
-    const read = yield* readArtifact(target);
-    return read?.artifact ?? null;
+    return (yield* readListed)?.artifact ?? null;
   });
 
-  const collectSpecEntries = Effect.fnUntraced(function* (specRoot: string, specDir: string) {
+  const collectSpecEntries = Effect.fnUntraced(function* (workspaceRoot: string, specDir: string) {
     const files: Array<SakubanSpecFile> = [];
     const artifacts: Array<SakubanSpecArtifact> = [];
-    for (const entry of yield* listSpecEntries(specRoot)) {
+    for (const entry of yield* listSpecEntries(workspaceRoot, specDir)) {
       if (entry.kind === "chapter") {
         const file = yield* readSpecFile(entry.absPath, entry.relPath);
         if (file !== null) files.push(file);
@@ -787,6 +843,28 @@ const make = Effect.gen(function* () {
     return map;
   });
 
+  /** Null when the blob is missing or over the limit, which also stops git. */
+  const readGitBlob = Effect.fnUntraced(function* (
+    workspaceRoot: string,
+    object: string,
+    maxBytes: number,
+  ) {
+    const chunks: Array<Uint8Array> = [];
+    // The runner only returns decoded text, which would corrupt a PNG, so take the raw chunks.
+    const blob = yield* processRunner
+      .run({
+        command: "git",
+        args: ["cat-file", "blob", object],
+        cwd: workspaceRoot,
+        timeout: GIT_TIMEOUT,
+        maxOutputBytes: maxBytes,
+        outputMode: "error",
+        onStdoutChunk: (chunk) => void chunks.push(chunk),
+      })
+      .pipe(Effect.orElseSucceed(() => null));
+    return blob === null || blob.code !== 0 ? null : Buffer.concat(chunks);
+  });
+
   const readGitSpecEntries = Effect.fnUntraced(function* (
     workspaceRoot: string,
     specDir: string,
@@ -799,21 +877,12 @@ const make = Effect.gen(function* () {
       specDir,
       ref,
     )) {
-      const chunks: Array<Uint8Array> = [];
-      // The runner only returns decoded text, which would corrupt a PNG, so take the raw chunks.
-      const blob = yield* processRunner
-        .run({
-          command: "git",
-          args: ["cat-file", "blob", `${ref}:./${repoPath}`],
-          cwd: workspaceRoot,
-          timeout: GIT_TIMEOUT,
-          maxOutputBytes: 1,
-          outputMode: "truncate",
-          onStdoutChunk: (chunk) => void chunks.push(chunk),
-        })
-        .pipe(Effect.orElseSucceed(() => null));
-      if (blob === null || blob.code !== 0) continue;
-      const bytes = Buffer.concat(chunks);
+      const bytes = yield* readGitBlob(
+        workspaceRoot,
+        `${ref}:./${repoPath}`,
+        kind === "chapter" ? MAX_GIT_CHAPTER_BYTES : MAX_ARTIFACT_BYTES[kind],
+      );
+      if (bytes === null) continue;
       if (kind === "chapter") {
         const content = new TextDecoder().decode(bytes);
         files.push({ path: relPath, content, hash: hashText(content), mtimeMs: 0 });
@@ -828,7 +897,6 @@ const make = Effect.gen(function* () {
     workspaceRoot: string,
     specDir: string,
     headCommit: string,
-    files: ReadonlyArray<{ readonly path: string }>,
   ) {
     const tmpIndex = path.join(NodeOS.tmpdir(), `t3-sakuban-index-${yield* secureRandom.uuidV4()}`);
     const indexEnv: NodeJS.ProcessEnv = {
@@ -845,15 +913,16 @@ const make = Effect.gen(function* () {
       }
 
       const currentRepoPaths = new Set<string>();
-      for (const file of files) {
-        const repoRelPath = `${specDir}/${file.path}`;
-        const absPath = path.resolve(workspaceRoot, specDir, file.path);
+      // From disk, not the workspace snapshot: that omits oversized artifacts, which would then be
+      // deleted from the thread's checkout.
+      for (const { absPath, relPath } of yield* listSpecEntries(workspaceRoot, specDir)) {
+        const repoRelPath = `${specDir}/${relPath}`;
         currentRepoPaths.add(repoRelPath);
         const hashed = yield* runGit(workspaceRoot, ["hash-object", "-w", "--", absPath], indexEnv);
         const blobSha = hashed.stdout.trim();
         if (hashed.code !== 0 || !blobSha) {
           return yield* new SakubanOperationError({
-            message: `Failed to hash spec file '${file.path}' for snapshot.`,
+            message: `Failed to hash spec file '${relPath}' for snapshot.`,
             code: "git_error",
           });
         }
@@ -864,7 +933,7 @@ const make = Effect.gen(function* () {
         );
         if (updated.code !== 0) {
           return yield* new SakubanOperationError({
-            message: `Failed to stage spec file '${file.path}' in snapshot index.`,
+            message: `Failed to stage spec file '${relPath}' in snapshot index.`,
             code: "git_error",
           });
         }
@@ -930,9 +999,8 @@ const make = Effect.gen(function* () {
   )(function* (input) {
     const workspaceRoot = yield* resolveProjectRoot(input.projectId);
     const specDir = yield* readSpecDir(workspaceRoot);
-    const specRoot = path.resolve(workspaceRoot, specDir);
     const [{ files, artifacts }, gitInfo] = yield* Effect.all([
-      collectSpecEntries(specRoot, specDir),
+      collectSpecEntries(workspaceRoot, specDir),
       inspectGitState(workspaceRoot, specDir),
     ]);
     return {
@@ -1048,7 +1116,7 @@ const make = Effect.gen(function* () {
     });
     yield* withFileLocks([from.absPath, to.absPath], move);
 
-    const files = yield* collectTextFiles(from.specRoot, ["chapter"]);
+    const { files } = yield* collectTextFiles(workspaceRoot, specDir, ["chapter"]);
     const fromKey = chapterKeyOf(from.relPath);
     const toKey = chapterKeyOf(to.relPath);
     const oldKeys = files.map((file) =>
@@ -1089,20 +1157,71 @@ const make = Effect.gen(function* () {
     };
   });
 
+  /** Only pending uploads qualify: any other id belongs to a thread. */
+  const resolvePendingUpload = Effect.fnUntraced(function* (attachmentId: ChatAttachmentId) {
+    const stagedPath =
+      Option.isSome(serverConfig) &&
+      parseThreadSegmentFromAttachmentId(attachmentId) === PENDING_ATTACHMENT_THREAD_SEGMENT
+        ? resolveAttachmentPathById({
+            attachmentsDir: serverConfig.value.attachmentsDir,
+            attachmentId,
+          })
+        : null;
+    if (stagedPath === null) {
+      return yield* new SakubanOperationError({
+        message: "The uploaded diagram image was not found. It may have expired.",
+        code: "attachment_not_found",
+      });
+    }
+    return stagedPath;
+  });
+
+  const readPendingUpload = Effect.fnUntraced(function* (stagedPath: string) {
+    const toReadError = (cause: unknown) =>
+      new SakubanOperationError({
+        message: "Failed to read the uploaded diagram image.",
+        code: "io_error",
+        cause,
+      });
+    const info = yield* fileSystem.stat(stagedPath).pipe(Effect.mapError(toReadError));
+    if (Number(info.size) > PROVIDER_SEND_TURN_MAX_IMAGE_BYTES) return null;
+    return yield* fileSystem.readFile(stagedPath).pipe(Effect.mapError(toReadError));
+  });
+
+  const decodeInlinePng = (pngBase64: string) =>
+    // Base64 holds 3 bytes in 4 characters; refuse before decoding an oversized payload.
+    pngBase64.length > Math.ceil(PROVIDER_SEND_TURN_MAX_IMAGE_BYTES / 3) * 4
+      ? null
+      : Buffer.from(pngBase64, "base64");
+
   const writeDiagram: SakubanService["Service"]["writeDiagram"] = Effect.fn(
     "SakubanService.writeDiagram",
   )(function* (input) {
     const target = yield* resolveProjectSpecPath(input, ["diagram"]);
-    // Base64 holds 3 bytes in 4 characters; refuse before decoding an oversized payload.
-    const tooLarge = input.pngBase64.length > Math.ceil(PROVIDER_SEND_TURN_MAX_IMAGE_BYTES / 3) * 4;
-    const bytes = tooLarge ? null : Buffer.from(input.pngBase64, "base64");
+    const { uploadAttachmentId, pngBase64 } = input;
+    if ((uploadAttachmentId === undefined) === (pngBase64 === undefined)) {
+      return yield* new SakubanOperationError({
+        message: "Provide either an uploaded image or inline PNG data for the diagram.",
+        code: "invalid_diagram",
+      });
+    }
+    const stagedPath =
+      uploadAttachmentId === undefined ? null : yield* resolvePendingUpload(uploadAttachmentId);
+    const discardUpload =
+      stagedPath === null
+        ? Effect.void
+        : removeAttachmentFiles(fileSystem, stagedPath).pipe(Effect.ignore);
+    const bytes =
+      stagedPath !== null ? yield* readPendingUpload(stagedPath) : decodeInlinePng(pngBase64 ?? "");
     if (bytes === null || bytes.byteLength > PROVIDER_SEND_TURN_MAX_IMAGE_BYTES) {
+      yield* discardUpload;
       return yield* new SakubanOperationError({
         message: "Diagram images can be up to 10 MiB.",
         code: "invalid_diagram",
       });
     }
     if (parsePngDimensions(bytes) === null) {
+      yield* discardUpload;
       return yield* new SakubanOperationError({
         message: `Diagram '${target.relPath}' is not a valid PNG image.`,
         code: "invalid_diagram",
@@ -1115,6 +1234,9 @@ const make = Effect.gen(function* () {
       const current = (yield* readArtifact(target))?.artifact ?? null;
       if ((current?.hash ?? null) !== input.baseHash) return { status: "conflict", current };
       yield* writeFileAtomic(target.absPath, bytes);
+      diagramMetadataCache.delete(target.absPath);
+      // A conflict or failed write keeps the upload, so the same save can be retried.
+      yield* discardUpload;
       const written = yield* readArtifact(target);
       if (written === null) {
         return yield* new SakubanOperationError({
@@ -1212,6 +1334,7 @@ const make = Effect.gen(function* () {
             }),
         ),
       );
+      diagramMetadataCache.delete(target.absPath);
       return { status: "ok" };
     });
     return yield* withFileLocks([target.absPath], locked);
@@ -1219,7 +1342,8 @@ const make = Effect.gen(function* () {
 
   /** A pending attachment is claimed by one message, so each launched thread needs its own copy. */
   const stageDiagramAttachments = Effect.fn("SakubanService.stageDiagramAttachments")(function* (
-    specRoot: string,
+    workspaceRoot: string,
+    specDir: string,
     diagrams: ReadonlyArray<SakubanSpecArtifact>,
     copies: number,
   ) {
@@ -1229,11 +1353,14 @@ const make = Effect.gen(function* () {
     const accepted: Array<Pick<ChatAttachment, "type" | "sizeBytes">> = [];
     for (const diagram of diagrams) {
       // Providers reject the whole message over one unreadable or oversized image.
-      if (diagram.width == null || diagram.sizeBytes > PROVIDER_SEND_TURN_MAX_IMAGE_BYTES) continue;
-      const bytes = yield* fileSystem
-        .readFile(path.resolve(specRoot, diagram.path))
-        .pipe(Effect.orElseSucceed(() => null));
-      if (bytes === null || bytes.byteLength > PROVIDER_SEND_TURN_MAX_IMAGE_BYTES) continue;
+      const read = yield* resolveContainedSpecPath(workspaceRoot, specDir, diagram.path, [
+        "diagram",
+      ]).pipe(
+        Effect.flatMap(readArtifact),
+        Effect.orElseSucceed(() => null),
+      );
+      if (read === null || !isAttachablePng(read.bytes)) continue;
+      const { bytes } = read;
       const candidate = { type: "image" as const, sizeBytes: bytes.byteLength };
       if (getProviderAttachmentLimitError([...accepted, candidate]) !== undefined) continue;
       accepted.push(candidate);
@@ -1342,7 +1469,6 @@ const make = Effect.gen(function* () {
           workspaceRoot,
           snapshot.specDir,
           snapshot.git.head,
-          [...snapshot.files, ...(snapshot.artifacts ?? [])],
         );
         baseRef = created.snapshotRef;
         baseCommit = created.commitSha;
@@ -1352,7 +1478,8 @@ const make = Effect.gen(function* () {
 
     const referencedDiagrams = new Set(compiled.referencedDiagramPaths);
     const attachmentSets = yield* stageDiagramAttachments(
-      path.resolve(workspaceRoot, snapshot.specDir),
+      workspaceRoot,
+      snapshot.specDir,
       (snapshot.artifacts ?? []).filter((artifact) => referencedDiagrams.has(artifact.path)),
       Math.min(input.attachmentCopies ?? 1, MAX_ATTACHMENT_COPIES),
     );
@@ -1420,26 +1547,31 @@ const make = Effect.gen(function* () {
         : new Map<string, string>();
 
     const proposedMap = new Map<string, string>();
+    // Unread is not deleted: reporting these would let a review erase them.
+    const unreadPaths = new Set<string>();
     if (worktreeExists && thread.worktreePath !== null) {
-      const worktreeFiles = yield* collectTextFiles(path.resolve(thread.worktreePath, specDir), [
+      if (yield* specDirEscapes(thread.worktreePath, specDir)) {
+        return { threadId: input.threadId, specDir, files: [] };
+      }
+      const worktree = yield* collectTextFiles(thread.worktreePath, specDir, [
         "chapter",
         "statechart",
       ]);
-      for (const file of worktreeFiles) proposedMap.set(file.path, file.content);
+      for (const oversized of worktree.oversizedPaths) unreadPaths.add(oversized);
+      for (const file of worktree.files) proposedMap.set(file.path, file.content);
     } else if (thread.branch !== null) {
       const branchMap = yield* readGitSpecMap(workspaceRoot, specDir, thread.branch);
       for (const [filePath, content] of branchMap) proposedMap.set(filePath, content);
     }
 
-    const currentFiles = yield* collectTextFiles(path.resolve(workspaceRoot, specDir), [
-      "chapter",
-      "statechart",
-    ]);
-    const currentMap = new Map(currentFiles.map((file) => [file.path, file.content]));
+    const current = yield* collectTextFiles(workspaceRoot, specDir, ["chapter", "statechart"]);
+    for (const oversized of current.oversizedPaths) unreadPaths.add(oversized);
+    const currentMap = new Map(current.files.map((file) => [file.path, file.content]));
 
     const allPaths = [...new Set([...baseMap.keys(), ...proposedMap.keys()])].sort(comparePaths);
     const files: Array<SakubanProposalFile> = [];
     for (const filePath of allPaths) {
+      if (unreadPaths.has(filePath)) continue;
       const baseContent = baseMap.get(filePath) ?? null;
       const proposedContent = proposedMap.get(filePath) ?? null;
       if (baseContent === proposedContent) continue;

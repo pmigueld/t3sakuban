@@ -6,7 +6,7 @@ import {
   ThreadId,
   TrimmedNonEmptyString,
 } from "./baseSchemas.ts";
-import { ChatAttachment } from "./chatAttachment.ts";
+import { ChatAttachment, ChatAttachmentId } from "./chatAttachment.ts";
 
 export const SakubanRunScope = Schema.Literals(["slice", "chain"]);
 export type SakubanRunScope = typeof SakubanRunScope.Type;
@@ -160,10 +160,12 @@ export const SakubanRenameChapterResult = Schema.Struct({
 });
 export type SakubanRenameChapterResult = typeof SakubanRenameChapterResult.Type;
 
+/** Takes exactly one image source: a pending upload, or the PNG inline. */
 export const SakubanWriteDiagramInput = Schema.Struct({
   projectId: ProjectId,
   path: TrimmedNonEmptyString,
-  pngBase64: TrimmedNonEmptyString,
+  uploadAttachmentId: Schema.optional(ChatAttachmentId),
+  pngBase64: Schema.optional(TrimmedNonEmptyString),
   baseHash: Schema.NullOr(TrimmedNonEmptyString),
 });
 export type SakubanWriteDiagramInput = typeof SakubanWriteDiagramInput.Type;

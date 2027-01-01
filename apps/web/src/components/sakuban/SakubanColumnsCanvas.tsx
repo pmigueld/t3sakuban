@@ -60,7 +60,9 @@ export interface SakubanColumnsCanvasProps {
   readonly revealKey?: string;
   readonly showTrail?: boolean;
   readonly onSelectSection: (ref: string) => void;
-  readonly onOpenArtifact?: ((kind: SpecArtifactKind, path: string) => void) | undefined;
+  readonly onOpenArtifact?:
+    | ((kind: SpecArtifactKind, path: string, sourceSectionRef?: string | null) => void)
+    | undefined;
   readonly onStartEdit: (ref: string) => void;
   readonly onCancelEdit: () => void;
   readonly onSaveSection: (ref: string, title: string, body: string) => void | Promise<unknown>;
@@ -550,6 +552,7 @@ export function SakubanColumnsCanvas({
                                   text={section.title}
                                   workspace={workspace}
                                   chapterKey={section.chapterKey}
+                                  sectionRef={section.ref}
                                   onSelectSection={onSelectSection}
                                   onOpenArtifact={onOpenArtifact}
                                 />
@@ -564,6 +567,7 @@ export function SakubanColumnsCanvas({
                               text={section.body}
                               workspace={workspace}
                               chapterKey={section.chapterKey}
+                              sectionRef={section.ref}
                               onSelectSection={onSelectSection}
                               onOpenArtifact={onOpenArtifact}
                             />

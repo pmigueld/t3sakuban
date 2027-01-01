@@ -93,8 +93,18 @@ import { useSakubanWorkspace } from "./useSakubanWorkspace";
 type SakubanPageView = "overview" | "board";
 type SakubanBoardMode = "columns" | "document" | "diagrams" | "statecharts" | "compare";
 type SakubanAuxPanelState =
-  | { readonly kind: "diagram-preview"; readonly scopeKey: string; readonly path: string }
-  | { readonly kind: "statechart-preview"; readonly scopeKey: string; readonly path: string }
+  | {
+      readonly kind: "diagram-preview";
+      readonly scopeKey: string;
+      readonly path: string;
+      readonly sourceSectionRef?: string | null | undefined;
+    }
+  | {
+      readonly kind: "statechart-preview";
+      readonly scopeKey: string;
+      readonly path: string;
+      readonly sourceSectionRef?: string | null | undefined;
+    }
   | { readonly kind: "run"; readonly scopeKey: string }
   | { readonly kind: "spec-diff"; readonly scopeKey: string; readonly threadId: ThreadId }
   | { readonly kind: "proposals"; readonly scopeKey: string; readonly threadId: ThreadId }
@@ -184,10 +194,25 @@ export function ProjectOverviewPage() {
   const controller = useSakubanWorkspace({ environmentId, projectId });
   const workspace = controller.workspace;
   const activeTabFlushRef = useRef<(() => Promise<boolean>) | null>(null);
+  const artifactDirtyRef = useRef(false);
+  const [isArtifactDirty, setIsArtifactDirty] = useState(false);
   const registerTabFlush = useStableCallback((flush: (() => Promise<boolean>) | null) => {
     activeTabFlushRef.current = flush;
   });
+  const handleArtifactDirtyChange = useStableCallback((dirty: boolean) => {
+    artifactDirtyRef.current = dirty;
+    setIsArtifactDirty(dirty);
+  });
   const flushTab = async () => activeTabFlushRef.current?.() ?? true;
+  const flushOrConfirmDiscardArtifact = async (): Promise<boolean> => {
+    const ok = activeTabFlushRef.current ? await activeTabFlushRef.current() : true;
+    if (ok) return true;
+    return (
+      (await requestConfirmDialog(gt`Discard unsaved changes? Your changes could not be saved.`, {
+        variant: "destructive",
+      })) ?? false
+    );
+  };
   const { launch, launching } = useSakubanLaunch({
     environmentId,
     projectId,
@@ -253,6 +278,9 @@ export function ProjectOverviewPage() {
     if (auxPanelState?.kind === "run" && (activeView !== "board" || boardMode !== "columns")) {
       setAuxPanelState(null);
     }
+    if (ArtifactView === null && isArtifactDirty) {
+      setIsArtifactDirty(false);
+    }
   }
   const [launchingTarget, setLaunchingTarget] = useState<{
     readonly scopeKey: string;
@@ -308,23 +336,36 @@ export function ProjectOverviewPage() {
     });
   };
 
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- clear artifact dirty ref when leaving diagrams/statecharts mode
+  useEffect(() => {
+    if (ArtifactView !== null) return;
+    artifactDirtyRef.current = false;
+  }, [ArtifactView]);
+
   useBlocker({
     shouldBlockFn: async () => {
-      if (editingRef === null || !editorDirtyRef.current) return false;
-      const discard = await (requestConfirmDialog(
-        gt`Discard unsaved edits? Your changes to this section will be lost.`,
-        { variant: "destructive" },
-      ) ?? Promise.resolve(false));
-      if (discard) {
+      if (editingRef !== null && editorDirtyRef.current) {
+        const discard = await (requestConfirmDialog(
+          gt`Discard unsaved edits? Your changes to this section will be lost.`,
+          { variant: "destructive" },
+        ) ?? Promise.resolve(false));
+        if (!discard) return true;
         editSessionRef.current += 1;
         editingBaseHashRef.current = null;
         editorDirtyRef.current = false;
         setIsEditorDirty(false);
         setEditingRef(null);
       }
-      return !discard;
+      if (artifactDirtyRef.current) {
+        const ok = await flushOrConfirmDiscardArtifact();
+        if (!ok) return true;
+        artifactDirtyRef.current = false;
+        setIsArtifactDirty(false);
+      }
+      return false;
     },
-    enableBeforeUnload: () => isEditorDirty && editingRef !== null,
+    enableBeforeUnload: () =>
+      (isEditorDirty && editingRef !== null) || (ArtifactView !== null && isArtifactDirty),
   });
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- tracks whether the board is active so in-flight async mutations never navigate after leaving
@@ -480,7 +521,7 @@ export function ProjectOverviewPage() {
   };
 
   const handleSwitchView = async (nextView: SakubanPageView) => {
-    if (nextView === activeView || !(await flushTab())) return;
+    if (nextView === activeView || !(await flushOrConfirmDiscardArtifact())) return;
     setReturnTarget(null);
     guardDirty(() => {
       closeAuxPanel();
@@ -492,29 +533,42 @@ export function ProjectOverviewPage() {
     });
   };
 
-  const handleSwitchBoardMode = async (nextMode: SakubanBoardMode, artifact?: string) => {
-    if (nextMode === boardMode || !(await flushTab())) return;
+  const handleSwitchBoardMode = async (
+    nextMode: SakubanBoardMode,
+    artifact?: string,
+    sourceSectionRef?: string | null,
+  ) => {
+    if (nextMode === boardMode || !(await flushOrConfirmDiscardArtifact())) return;
     guardDirty(() => {
       closeAuxPanel();
+      const targetSection = sourceSectionRef ?? effectiveSelectedRef;
       setReturnTarget(
-        artifact && effectiveSelectedRef && isSectionMode
-          ? { scopeKey, section: effectiveSelectedRef, mode: boardMode }
+        artifact && targetSection && isSectionMode
+          ? { scopeKey, section: targetSection, mode: boardMode }
           : null,
       );
       updateSearch({ view: "board", mode: nextMode, artifact }, { replace: true });
     });
   };
 
-  const handleOpenArtifact = (kind: SpecArtifactKind, path: string) => {
+  const handleOpenArtifact = (
+    kind: SpecArtifactKind,
+    path: string,
+    sourceSectionRef?: string | null,
+  ) => {
+    if (sourceSectionRef && sourceSectionRef !== effectiveSelectedRef) {
+      handleSelectSection(sourceSectionRef);
+    }
     setAuxPanelState({
       kind: kind === "diagram" ? "diagram-preview" : "statechart-preview",
       scopeKey,
       path,
+      sourceSectionRef: sourceSectionRef ?? effectiveSelectedRef,
     });
   };
 
   const handleNavigateToSection = async (section: string) => {
-    if (!(await flushTab())) return;
+    if (!(await flushOrConfirmDiscardArtifact())) return;
     const mode = returnTarget?.scopeKey === scopeKey ? returnTarget.mode : "columns";
     setReturnTarget(null);
     closeAuxPanel();
@@ -627,8 +681,9 @@ export function ProjectOverviewPage() {
     });
   };
 
-  const handleOpenThread = (threadId: ThreadId) => {
+  const handleOpenThread = async (threadId: ThreadId) => {
     if (!environmentId) return;
+    if (!(await flushOrConfirmDiscardArtifact())) return;
     guardDirty(() => {
       closeAuxPanel();
       if (!sidebar.isMobile) sidebar.setOpen(true, { persist: false });
@@ -640,7 +695,7 @@ export function ProjectOverviewPage() {
   };
 
   const handleSelectCheckout = async (nextEnv: EnvironmentId, nextProject: ProjectId) => {
-    if (!(await flushTab())) return;
+    if (!(await flushOrConfirmDiscardArtifact())) return;
     guardDirty(() => {
       closeAuxPanel();
       setReturnTarget(null);
@@ -648,8 +703,9 @@ export function ProjectOverviewPage() {
     });
   };
 
-  const handleCreateNewThread = () => {
+  const handleCreateNewThread = async () => {
     if (!environmentId || !projectId) return;
+    if (!(await flushOrConfirmDiscardArtifact())) return;
     guardDirty(() => {
       closeAuxPanel();
       if (!sidebar.isMobile) sidebar.setOpen(true, { persist: false });
@@ -696,7 +752,8 @@ export function ProjectOverviewPage() {
     });
   };
 
-  const handleOpenSettings = () => {
+  const handleOpenSettings = async () => {
+    if (!(await flushOrConfirmDiscardArtifact())) return;
     guardDirty(() => {
       closeAuxPanel();
       void navigate({
@@ -819,7 +876,9 @@ export function ProjectOverviewPage() {
             workspaceRoot={activeProject.workspaceRoot}
             specDir={controller.specDir ?? "spec"}
             artifact={artifact}
-            onEditInDiagrams={(path: string) => void handleSwitchBoardMode("diagrams", path)}
+            onEditInDiagrams={(path: string) =>
+              void handleSwitchBoardMode("diagrams", path, activeAuxPanel.sourceSectionRef)
+            }
             onClose={closeAuxPanel}
           />
         );
@@ -838,7 +897,9 @@ export function ProjectOverviewPage() {
           workspaceRoot={activeProject.workspaceRoot}
           specDir={controller.specDir ?? "spec"}
           artifactPath={activeAuxPanel.path}
-          onOpenInStatecharts={(path: string) => void handleSwitchBoardMode("statecharts", path)}
+          onOpenInStatecharts={(path: string) =>
+            void handleSwitchBoardMode("statecharts", path, activeAuxPanel.sourceSectionRef)
+          }
           onClose={closeAuxPanel}
         />
       );
@@ -1192,7 +1253,7 @@ export function ProjectOverviewPage() {
               </div>
 
               {ArtifactView && environmentId && projectId ? (
-                <div className="min-h-0 flex-1 overflow-hidden">
+                <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
                   <ArtifactView
                     key={scopeKey}
                     environmentId={environmentId}
@@ -1209,6 +1270,7 @@ export function ProjectOverviewPage() {
                     onNavigateToSection={handleNavigateToSection}
                     onWorkspaceMutated={controller.refresh}
                     onRegisterFlush={registerTabFlush}
+                    onDirtyChange={handleArtifactDirtyChange}
                   />
                 </div>
               ) : workspace.chapters.length === 0 ? (

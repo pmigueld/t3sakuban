@@ -11,7 +11,11 @@ import {
   type EnvironmentId,
   type ProjectId,
 } from "@t3tools/contracts/baseSchemas";
-import { diagramNameFromPath, type SpecWorkspace } from "@t3tools/shared/sakuban";
+import {
+  artifactWikilinkTarget,
+  diagramNameFromPath,
+  type SpecWorkspace,
+} from "@t3tools/shared/sakuban";
 import { T, useGT, useMessages } from "gt-react";
 import {
   lazy,
@@ -23,6 +27,7 @@ import {
   useSyncExternalStore,
 } from "react";
 
+import { resolveAssetUrl } from "~/assets/assetUrls";
 import { joinHostPath } from "~/components/files/filePath";
 import { useFileUrl } from "~/components/files/useFileUrl";
 import { Badge } from "~/components/ui/badge";
@@ -32,12 +37,39 @@ import { requestConfirmDialog } from "~/confirmDialog";
 import { openInEditorMenuLabel } from "~/editorLabels";
 import { useOpenInPreferredEditor, usePreferredEditor } from "~/editorPreferences";
 import { useTheme } from "~/hooks/useTheme";
+import { attachmentEnvironment } from "~/state/attachments";
 import { sakubanEnvironment } from "~/state/sakuban";
 import { environmentServerConfigsAtom } from "~/state/server";
+import { readPreparedConnection } from "~/state/session";
 import { useAtomCommand } from "~/state/use-atom-command";
 import type { SakubanExcalidrawCanvasHandle } from "./SakubanExcalidrawCanvas";
 
 const LazyExcalidrawCanvas = lazy(() => import("./SakubanExcalidrawCanvas"));
+
+function slugifyDiagramName(raw: string): string {
+  const slug = raw
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "");
+  return slug || "untitled";
+}
+
+function nextUniqueDiagramPath(
+  baseSlug: string,
+  existing: ReturnType<typeof listSpecArtifactsByKind>,
+  currentPath: string | null,
+): string {
+  const used = new Set([
+    ...existing.map((item) => item.path.toLowerCase()),
+    ...(currentPath ? [currentPath.toLowerCase()] : []),
+  ]);
+  let candidate = `diagrams/${baseSlug}.excalidraw.png`;
+  for (let i = 2; used.has(candidate.toLowerCase()); i += 1) {
+    candidate = `diagrams/${baseSlug}-${i}.excalidraw.png`;
+  }
+  return candidate;
+}
 
 export interface SakubanDiagramsViewProps {
   readonly environmentId: EnvironmentId;
@@ -52,6 +84,7 @@ export interface SakubanDiagramsViewProps {
   readonly onNavigateToSection: (sectionRef: string) => void;
   readonly onWorkspaceMutated: () => void;
   readonly onRegisterFlush?: (flush: (() => Promise<boolean>) | null) => void;
+  readonly onDirtyChange?: ((dirty: boolean) => void) | undefined;
 }
 
 export function SakubanDiagramsView(props: SakubanDiagramsViewProps) {
@@ -87,6 +120,7 @@ function DiagramSession({
   onNavigateToSection,
   onWorkspaceMutated,
   onRegisterFlush,
+  onDirtyChange,
 }: SakubanDiagramsViewProps & {
   path: string | null;
   diagrams: ReturnType<typeof listSpecArtifactsByKind>;
@@ -102,6 +136,9 @@ function DiagramSession({
   const [preferred] = usePreferredEditor(editors);
   const openEditor = useOpenInPreferredEditor(environmentId, editors, workspaceRoot);
   const fileUrl = useFileUrl(environmentId);
+  const createUploadUrl = useAtomCommand(attachmentEnvironment.createUploadUrl, {
+    reportFailure: false,
+  });
   const writeDiagramCmd = useAtomCommand(sakubanEnvironment.writeDiagram);
   const deleteArtifact = useAtomCommand(sakubanEnvironment.deleteArtifact);
   const [canvas] = useState(() => createRef<SakubanExcalidrawCanvasHandle>());
@@ -112,6 +149,8 @@ function DiagramSession({
   const [url, setUrl] = useState<string | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [deleting, setDeleting] = useState(false);
+  const [isCreating, setIsCreating] = useState(false);
+  const [newName, setNewName] = useState("");
   const [controller] = useState(
     () =>
       new SpecSaveController<number>({
@@ -120,14 +159,60 @@ function DiagramSession({
         savedValue: 0,
         debounceMs: 1200,
         async save({ path: target, savedHash }) {
-          const exported = await canvas.current?.exportPngBase64();
+          const exported = await canvas.current?.exportPngBlob();
           if (!exported) return { type: "SAVE_ERROR", message: gt`Diagram is not ready.` };
+          const httpBaseUrl = readPreparedConnection(environmentId)?.httpBaseUrl ?? null;
+          if (!httpBaseUrl) {
+            return {
+              type: "SAVE_ERROR",
+              message: gt`HTTP upload is unavailable for this connection.`,
+            };
+          }
+          const fileName = target.split("/").pop() ?? "diagram.excalidraw.png";
+          const minted = await createUploadUrl({
+            environmentId,
+            input: {
+              type: "image",
+              name: TrimmedNonEmptyString.make(fileName),
+              mimeType: "image/png",
+              sizeBytes: exported.blob.size,
+            },
+          });
+          if (minted._tag === "Failure") {
+            return { type: "SAVE_ERROR", message: atomCommandFailureMessage(minted, messages) };
+          }
+          const uploadUrl = resolveAssetUrl(httpBaseUrl, minted.value.relativeUrl);
+          if (!uploadUrl) {
+            return {
+              type: "SAVE_ERROR",
+              message: gt`HTTP upload is unavailable for this connection.`,
+            };
+          }
+          let uploadResponse: Response;
+          try {
+            uploadResponse = await fetch(uploadUrl, {
+              method: "POST",
+              headers: { "Content-Type": "image/png" },
+              body: exported.blob,
+            });
+          } catch (error) {
+            return {
+              type: "SAVE_ERROR",
+              message: error instanceof Error ? error.message : gt`Failed to upload diagram.`,
+            };
+          }
+          if (!uploadResponse.ok) {
+            return {
+              type: "SAVE_ERROR",
+              message: gt`Failed to upload diagram (${uploadResponse.status}).`,
+            };
+          }
           const result = await writeDiagramCmd({
             environmentId,
             input: {
               projectId,
               path: TrimmedNonEmptyString.make(target),
-              pngBase64: TrimmedNonEmptyString.make(exported.pngBase64),
+              uploadAttachmentId: minted.value.attachmentId,
               baseHash: savedHash === null ? null : TrimmedNonEmptyString.make(savedHash),
             },
           });
@@ -181,7 +266,17 @@ function DiagramSession({
     onRegisterFlush?.(() => controller.flush());
     return () => onRegisterFlush?.(null);
   }, [controller, onRegisterFlush]);
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Intercept browser Save while the canvas is mounted and clear its pending debounce on exit.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- notify parent when unsaved diagram edits exist
+  useEffect(() => {
+    onDirtyChange?.(session.kind !== "clean");
+  }, [onDirtyChange, session.kind]);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- clear dirty flag when unmounting diagram session
+  useEffect(() => {
+    return () => {
+      onDirtyChange?.(false);
+    };
+  }, [onDirtyChange]);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Intercept browser Save while the canvas is mounted and pause pending autosave timers on exit.
   useEffect(() => {
     function keydown(event: KeyboardEvent) {
       if (!path || !(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== "s") return;
@@ -192,29 +287,39 @@ function DiagramSession({
     window.addEventListener("keydown", keydown, true);
     return () => {
       window.removeEventListener("keydown", keydown, true);
-      controller.dispatch({ type: "DISCARD" });
+      controller.pause();
     };
   }, [controller, path]);
 
   async function navigate(action: () => void) {
-    if (!deleting && (await controller.flush())) action();
+    if (deleting) return;
+    const flushed = await controller.flush();
+    if (flushed) {
+      action();
+      return;
+    }
+    const discard = await (requestConfirmDialog(
+      gt`Discard unsaved changes? Your changes could not be saved.`,
+      { variant: "destructive" },
+    ) ?? Promise.resolve(false));
+    if (discard) action();
   }
-  function createDiagram() {
+  function handleCreateSubmit() {
     void navigate(() => {
-      const used = new Set([
-        ...diagrams.map((item) => item.path.toLowerCase()),
-        path?.toLowerCase(),
-      ]);
-      let next = "diagrams/untitled.excalidraw.png";
-      for (let i = 2; used.has(next); i++) next = `diagrams/untitled-${i}.excalidraw.png`;
+      const baseSlug = slugifyDiagramName(newName);
+      const next = nextUniqueDiagramPath(baseSlug, diagrams, path);
+      setIsCreating(false);
+      setNewName("");
       onSelectPath(next);
     });
   }
   async function copyLink() {
     if (!path) return;
-    const slug = path.replace(/^diagrams\//i, "").replace(/(?:\.excalidraw)?\.png$/i, "");
+    const target = active
+      ? artifactWikilinkTarget(workspace, active)
+      : `diagram:${path.replace(/^diagrams\//i, "").replace(/(?:\.excalidraw)?\.png$/i, "")}`;
     try {
-      await navigator.clipboard.writeText(`[[diagram:${slug}|${name}]]`);
+      await navigator.clipboard.writeText(`[[${target}|${name}]]`);
       toastManager.add({ type: "success", title: gt`Wikilink copied` });
     } catch {
       toastManager.add({ type: "error", title: gt`Could not copy wikilink` });
@@ -277,11 +382,54 @@ function DiagramSession({
           <T>Diagrams</T>
           <Badge variant="secondary">{items.length}</Badge>
           {canWrite && (
-            <Button className="ml-auto" size="sm" variant="outline" onClick={createDiagram}>
+            <Button
+              className="ml-auto"
+              size="sm"
+              variant="outline"
+              onClick={() => {
+                setIsCreating((prev) => !prev);
+                setNewName("");
+              }}
+            >
               <T>+ New</T>
             </Button>
           )}
         </div>
+        {isCreating && canWrite ? (
+          <form
+            className="flex flex-col gap-1.5 border-b border-border/60 bg-muted/30 p-2.5"
+            onSubmit={(event) => {
+              event.preventDefault();
+              handleCreateSubmit();
+            }}
+          >
+            <input
+              type="text"
+              autoFocus
+              value={newName}
+              onChange={(event) => setNewName(event.target.value)}
+              placeholder={gt`e.g. checkout-arch`}
+              aria-label={gt`New diagram name`}
+              className="w-full rounded-sm border border-border bg-background px-2 py-1 text-xs outline-none focus:border-ring"
+            />
+            <div className="flex items-center justify-end gap-1">
+              <Button
+                type="button"
+                variant="ghost"
+                size="xs"
+                onClick={() => {
+                  setIsCreating(false);
+                  setNewName("");
+                }}
+              >
+                <T>Cancel</T>
+              </Button>
+              <Button type="submit" size="xs">
+                <T>Create</T>
+              </Button>
+            </div>
+          </form>
+        ) : null}
         <div className="min-h-0 flex-1 overflow-auto px-2">
           {items.map((item) => (
             <Button
@@ -327,7 +475,12 @@ function DiagramSession({
           <div className="m-auto flex flex-col items-center gap-3 text-sm text-muted-foreground">
             <T>No diagrams yet</T>
             {canWrite && (
-              <Button onClick={createDiagram}>
+              <Button
+                onClick={() => {
+                  setIsCreating(true);
+                  setNewName("");
+                }}
+              >
                 <T>New diagram</T>
               </Button>
             )}
@@ -412,13 +565,7 @@ function DiagramSession({
                   <Button
                     size="sm"
                     onClick={() => {
-                      controller.dispatch({ type: "ACCEPT_REMOTE" });
-                      controller.dispatch({
-                        type: "REMOTE_SYNC",
-                        hash: session.remoteHash,
-                        value: -1,
-                      });
-                      controller.edit(session.draftValue);
+                      controller.rebaseSavedHash(session.remoteHash);
                       void controller.flush();
                     }}
                   >
@@ -428,9 +575,9 @@ function DiagramSession({
               </div>
             )}
             <div className="relative min-h-0 flex-1">
-              {source.hash && !readable ? (
+              {source.hash && !url && !readable ? (
                 <T>This connection cannot read files.</T>
-              ) : loadError ? (
+              ) : loadError && !url ? (
                 <div role="alert" className="p-3 text-sm text-destructive">
                   {loadError}
                 </div>
@@ -446,7 +593,11 @@ function DiagramSession({
                     readOnly={!canWrite || deleting}
                     canvasRef={canvas}
                     onReady={(value) =>
-                      controller.dispatch({ type: "REMOTE_SYNC", hash: source.hash, value })
+                      controller.dispatch({
+                        type: "REMOTE_SYNC",
+                        hash: controller.getState().savedHash,
+                        value,
+                      })
                     }
                     onSceneChange={(version) => {
                       if (canWrite && !deleting) controller.edit(version);

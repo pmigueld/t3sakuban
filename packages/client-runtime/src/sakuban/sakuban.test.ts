@@ -618,6 +618,53 @@ describe("spec edit sessions", () => {
     }
   });
 
+  it("saves after StrictMode disposes and resubscribes the same controller", async () => {
+    const controller = new SpecSaveController({
+      ...initial,
+      save: ({ value }) => Promise.resolve({ type: "SAVE_OK", savedHash: "h1", savedValue: value }),
+    });
+    const states: string[] = [];
+    controller.subscribe(() => states.push("stale"));
+    controller.dispose();
+    controller.subscribe(() => states.push(controller.getState().kind));
+    controller.edit("b");
+    expect(await controller.flush()).toBe(true);
+    expect(controller.getState()).toMatchObject({
+      kind: "clean",
+      savedValue: "b",
+      savedHash: "h1",
+    });
+    expect(states).toEqual(["dirty", "saving", "clean"]);
+  });
+
+  it("saves edits made during a conflict overwrite against the new hash", async () => {
+    const overwrite = Promise.withResolvers<SpecSaveResult<string>>();
+    const writes: string[] = [];
+    const controller = new SpecSaveController({
+      ...initial,
+      save: ({ value, savedHash }) => {
+        writes.push(`${savedHash}:${value}`);
+        if (writes.length === 1) return Promise.resolve(conflict);
+        if (writes.length === 2) return overwrite.promise;
+        return Promise.resolve({ type: "SAVE_OK", savedHash: "h2", savedValue: value });
+      },
+    });
+    controller.edit("b");
+    expect(await controller.flush()).toBe(false);
+    controller.rebaseSavedHash(conflict.remoteHash);
+    const flush = controller.flush();
+    controller.edit("c");
+    expect(controller.getState().kind).toBe("savingDirty");
+    overwrite.resolve({ type: "SAVE_OK", savedHash: "h1", savedValue: "b" });
+    expect(await flush).toBe(true);
+    expect(writes).toEqual(["h0:b", "remote:b", "h1:c"]);
+    expect(controller.getState()).toMatchObject({
+      kind: "clean",
+      savedValue: "c",
+      savedHash: "h2",
+    });
+  });
+
   it("shares a flush through the debounced write and coalesced follow-up", async () => {
     const first = Promise.withResolvers<SpecSaveResult<string>>();
     const second = Promise.withResolvers<SpecSaveResult<string>>();

@@ -19,8 +19,11 @@ import "./sakubanCanvas.css";
 interface SakubanMarkdownContextValue {
   readonly workspace: SpecWorkspace;
   readonly chapterKey: string;
+  readonly sectionRef?: string | null | undefined;
   readonly onSelectSection: (ref: string) => void;
-  readonly onOpenArtifact?: ((kind: SpecArtifactKind, path: string) => void) | undefined;
+  readonly onOpenArtifact?:
+    | ((kind: SpecArtifactKind, path: string, sourceSectionRef?: string | null) => void)
+    | undefined;
 }
 
 const SakubanMarkdownContext = createContext<SakubanMarkdownContextValue | null>(null);
@@ -138,7 +141,7 @@ function SakubanWikiLink({
         onClick={(event) => {
           event.preventDefault();
           event.stopPropagation();
-          ctx.onOpenArtifact?.(resolved.kind, resolved.path);
+          ctx.onOpenArtifact?.(resolved.kind, resolved.path, ctx.sectionRef);
         }}
       >
         <Icon aria-hidden />
@@ -229,8 +232,11 @@ export interface SakubanMarkdownProps {
   readonly text: string;
   readonly workspace: SpecWorkspace;
   readonly chapterKey: string;
+  readonly sectionRef?: string | null | undefined;
   readonly onSelectSection: (ref: string) => void;
-  readonly onOpenArtifact?: ((kind: SpecArtifactKind, path: string) => void) | undefined;
+  readonly onOpenArtifact?:
+    | ((kind: SpecArtifactKind, path: string, sourceSectionRef?: string | null) => void)
+    | undefined;
   readonly className?: string;
 }
 
@@ -238,6 +244,7 @@ export function SakubanMarkdown({
   text,
   workspace,
   chapterKey,
+  sectionRef,
   onSelectSection,
   onOpenArtifact,
   className,
@@ -249,7 +256,7 @@ export function SakubanMarkdown({
 
   return (
     <SakubanMarkdownContext.Provider
-      value={{ workspace, chapterKey, onSelectSection, onOpenArtifact }}
+      value={{ workspace, chapterKey, sectionRef, onSelectSection, onOpenArtifact }}
     >
       <div data-sakuban="prose" className={className}>
         {blockRenderer.element(entry)}
@@ -262,6 +269,7 @@ export function SakubanInlineMarkdown({
   text,
   workspace,
   chapterKey,
+  sectionRef,
   onSelectSection,
   onOpenArtifact,
 }: Omit<SakubanMarkdownProps, "className">) {
@@ -271,7 +279,7 @@ export function SakubanInlineMarkdown({
 
   return (
     <SakubanMarkdownContext.Provider
-      value={{ workspace, chapterKey, onSelectSection, onOpenArtifact }}
+      value={{ workspace, chapterKey, sectionRef, onSelectSection, onOpenArtifact }}
     >
       {inlineRenderer.element(entry)}
     </SakubanMarkdownContext.Provider>

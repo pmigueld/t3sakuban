@@ -9,6 +9,7 @@ import {
 import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
 import type { EditorId } from "@t3tools/contracts/editor";
 import {
+  artifactWikilinkTarget,
   defaultStatechartTemplate,
   parseStatechartConfig,
   statechartNameFromPath,
@@ -32,11 +33,20 @@ import {
   Trash2Icon,
   XCircleIcon,
 } from "lucide-react";
-import { Suspense, lazy, useEffect, useEffectEvent, useState, useSyncExternalStore } from "react";
+import {
+  Suspense,
+  lazy,
+  useEffect,
+  useEffectEvent,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 
 import { requestConfirmDialog } from "../../confirmDialog";
 import { openInEditorMenuLabel } from "../../editorLabels";
 import { useOpenInPreferredEditor, usePreferredEditor } from "../../editorPreferences";
+import { useStableCallback } from "../../hooks/useStableCallback";
 import { useEnvironmentQuery } from "../../state/query";
 import { sakubanEnvironment } from "../../state/sakuban";
 import { serverEnvironment } from "../../state/server";
@@ -63,6 +73,7 @@ export interface SakubanStatechartsViewProps {
   readonly onNavigateToSection: (sectionRef: string) => void;
   readonly onWorkspaceMutated: () => void;
   readonly onRegisterFlush?: (flush: (() => Promise<boolean>) | null) => void;
+  readonly onDirtyChange?: ((dirty: boolean) => void) | undefined;
 }
 
 function slugifyStatechartName(raw: string): string {
@@ -130,6 +141,7 @@ interface StatechartEditorPaneProps {
   readonly onWorkspaceMutated: () => void;
   readonly onDeleted: () => void;
   readonly onRegisterFlush?: ((flush: (() => Promise<boolean>) | null) => void) | undefined;
+  readonly onDirtyChange?: ((dirty: boolean) => void) | undefined;
 }
 
 function StatechartEditorPane({
@@ -143,6 +155,7 @@ function StatechartEditorPane({
   onWorkspaceMutated,
   onDeleted,
   onRegisterFlush,
+  onDirtyChange,
 }: StatechartEditorPaneProps) {
   const gt = useGT();
   const messages = useMessages();
@@ -229,12 +242,24 @@ function StatechartEditorPane({
 
   const session = useSyncExternalStore(controller.subscribe, controller.getState);
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- dispose the save controller when unmounting or switching files
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- pause pending autosave timers when unmounting or under StrictMode
   useEffect(() => {
     return () => {
-      controller.dispose();
+      controller.pause();
     };
   }, [controller]);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- notify parent when unsaved statechart edits exist
+  useEffect(() => {
+    onDirtyChange?.(session.kind !== "clean");
+  }, [onDirtyChange, session.kind]);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- clear dirty flag when unmounting editor pane
+  useEffect(() => {
+    return () => {
+      onDirtyChange?.(false);
+    };
+  }, [onDirtyChange]);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- synchronize remote file reads into the save controller
   useEffect(() => {
@@ -257,7 +282,6 @@ function StatechartEditorPane({
   }, [controller, onRegisterFlush]);
 
   const [isDeleting, setIsDeleting] = useState(false);
-  const [isResolvingConflict, setIsResolvingConflict] = useState(false);
 
   const draftText = session.draftValue;
   const parsed = parseStatechartConfig(draftText, fallbackId);
@@ -333,8 +357,8 @@ function StatechartEditorPane({
     }
   };
 
-  const handleKeepLocal = async () => {
-    if (!canWrite || session.kind !== "conflict" || isResolvingConflict) return;
+  const handleKeepLocal = () => {
+    if (!canWrite || session.kind !== "conflict") return;
     if (!parsed.ok) {
       toastManager.add({
         type: "error",
@@ -343,31 +367,8 @@ function StatechartEditorPane({
       });
       return;
     }
-    setIsResolvingConflict(true);
-    const result = await writeStatechart({
-      environmentId,
-      input: {
-        projectId,
-        path: artifact.path,
-        content: session.draftValue,
-        baseHash: session.remoteHash,
-      },
-    });
-    setIsResolvingConflict(false);
-    if (AsyncResult.isSuccess(result) && result.value.status === "ok") {
-      controller.dispatch({
-        type: "REMOTE_SYNC",
-        hash: result.value.artifact.hash,
-        value: result.value.content,
-      });
-      controller.dispatch({ type: "ACCEPT_REMOTE" });
-      onWorkspaceMutated();
-    } else {
-      toastManager.add({
-        type: "error",
-        title: gt`Could not overwrite statechart`,
-      });
-    }
+    controller.rebaseSavedHash(session.remoteHash);
+    void controller.flush();
   };
 
   const renderStatusBadge = () => {
@@ -495,8 +496,8 @@ function StatechartEditorPane({
                 type="button"
                 variant="destructive"
                 size="xs"
-                disabled={isResolvingConflict || !parsed.ok}
-                onClick={() => void handleKeepLocal()}
+                disabled={isSaving || !parsed.ok}
+                onClick={handleKeepLocal}
               >
                 <T>Keep local</T>
               </Button>
@@ -618,6 +619,7 @@ export function SakubanStatechartsView({
   onNavigateToSection,
   onWorkspaceMutated,
   onRegisterFlush,
+  onDirtyChange,
 }: SakubanStatechartsViewProps) {
   const gt = useGT();
   const availableEditors =
@@ -626,6 +628,11 @@ export function SakubanStatechartsView({
       (config) => config?.availableEditors,
     ) ?? EMPTY_EDITORS;
   const writeStatechart = useAtomCommand(sakubanEnvironment.writeStatechart);
+  const paneFlushRef = useRef<(() => Promise<boolean>) | null>(null);
+  const registerPaneFlush = useStableCallback((flush: (() => Promise<boolean>) | null) => {
+    paneFlushRef.current = flush;
+    onRegisterFlush?.(flush);
+  });
 
   const statecharts = listSpecArtifactsByKind(workspace, "statechart");
   const activeArtifact =
@@ -641,8 +648,25 @@ export function SakubanStatechartsView({
 
   const backlinks = activePath ? findArtifactBacklinks(workspace, "statechart", activePath) : [];
 
+  const flushOrConfirmDiscard = async (): Promise<boolean> => {
+    const ok = paneFlushRef.current ? await paneFlushRef.current() : true;
+    if (ok) return true;
+    return (
+      (await requestConfirmDialog(gt`Discard unsaved changes? Your changes could not be saved.`, {
+        variant: "destructive",
+      })) ?? false
+    );
+  };
+
+  const handleSelectStatechart = async (nextPath: string) => {
+    if (nextPath === activePath) return;
+    if (!(await flushOrConfirmDiscard())) return;
+    onSelectPath(nextPath);
+  };
+
   const handleCreateSubmit = async () => {
     if (!canWrite || isSubmittingCreate) return;
+    if (!(await flushOrConfirmDiscard())) return;
     const baseSlug = slugifyStatechartName(newName || "machine");
     const { path, slug } = nextUniqueStatechartPath(baseSlug, statecharts);
     const content = defaultStatechartTemplate(slug);
@@ -667,9 +691,9 @@ export function SakubanStatechartsView({
 
   const handleCopyWikilink = () => {
     if (!activeArtifact) return;
-    const slug = statechartSlugFromPath(activeArtifact.path);
+    const target = artifactWikilinkTarget(workspace, activeArtifact);
     const name = activeArtifact.name || statechartNameFromPath(activeArtifact.path);
-    const wikilink = `[[statechart:${slug}|${name}]]`;
+    const wikilink = `[[${target}|${name}]]`;
     void navigator.clipboard.writeText(wikilink).then(() => {
       setCopiedWikilink(true);
       setTimeout(() => setCopiedWikilink(false), 1500);
@@ -769,7 +793,7 @@ export function SakubanStatechartsView({
                   <li key={artifact.path}>
                     <button
                       type="button"
-                      onClick={() => onSelectPath(artifact.path)}
+                      onClick={() => void handleSelectStatechart(artifact.path)}
                       className={
                         isSelected
                           ? "flex w-full items-center gap-2 rounded-sm bg-accent px-2.5 py-1.5 text-left text-xs font-medium text-accent-foreground"
@@ -841,7 +865,8 @@ export function SakubanStatechartsView({
           availableEditors={availableEditors}
           onWorkspaceMutated={onWorkspaceMutated}
           onDeleted={() => onSelectPath(null)}
-          onRegisterFlush={onRegisterFlush}
+          onRegisterFlush={registerPaneFlush}
+          onDirtyChange={onDirtyChange}
         />
       ) : (
         <div className="flex min-h-0 min-w-0 flex-1 flex-col items-center justify-center gap-3 p-8 text-center">

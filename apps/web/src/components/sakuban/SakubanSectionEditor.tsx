@@ -1,7 +1,6 @@
 import {
-  resolveLink,
+  artifactWikilinkTarget,
   type Section,
-  type SpecArtifactDescriptor,
   type SpecArtifactKind,
   type SpecWorkspace,
 } from "@t3tools/shared/sakuban";
@@ -45,18 +44,6 @@ interface WikilinkSuggestion {
   readonly artifactKind: SpecArtifactKind | null;
 }
 
-function artifactTarget(workspace: SpecWorkspace, artifact: SpecArtifactDescriptor): string {
-  const slug = artifact.path
-    .replace(/^(?:diagrams|statecharts)\//i, "")
-    .replace(/(?:(?:\.excalidraw)?\.png|\.machine\.json)$/i, "");
-  const short = `${artifact.kind}:${slug}`;
-  const resolved = resolveLink(workspace, "", { chapter: short, sectionId: null, label: null });
-  // A slug in a subfolder, or one two files share, only resolves by its full path.
-  return resolved.kind === artifact.kind && resolved.path === artifact.path
-    ? short
-    : `${artifact.kind}:${artifact.path}`;
-}
-
 function suggestWikilinks(
   workspace: SpecWorkspace,
   ownRef: string,
@@ -65,7 +52,7 @@ function suggestWikilinks(
   const query = rawQuery.trim().toLowerCase();
   const matches = (...names: string[]) => names.some((name) => name.toLowerCase().includes(query));
   const artifacts = workspace.artifacts
-    .map((artifact) => ({ artifact, target: artifactTarget(workspace, artifact) }))
+    .map((artifact) => ({ artifact, target: artifactWikilinkTarget(workspace, artifact) }))
     .filter(({ artifact, target }) => matches(artifact.name, target, artifact.path));
   const sections = workspace.sections
     .filter((section) => section.ref !== ownRef && matches(section.title, section.ref))

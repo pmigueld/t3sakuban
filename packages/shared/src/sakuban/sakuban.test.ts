@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vite-plus/test";
 import {
   alignmentTargets,
+  artifactWikilinkTarget,
   defaultStatechartTemplate,
   diagramNameFromPath,
   diffCompiledContextBlocks,
@@ -326,6 +327,18 @@ describe("sakuban merge & proposals", () => {
     );
   });
 
+  it("reports oversized rewrites as one whole-file conflict and still resolves them", () => {
+    const rewrite = (side: string) =>
+      Array.from({ length: 20_000 }, (_, i) => `${side} ${i}`).join("\n");
+    const [base, mine, theirs] = [rewrite("base"), rewrite("mine"), rewrite("theirs")];
+    expect(merge(base, mine, theirs)).toEqual({
+      clean: false,
+      conflicts: [{ base, mine, theirs, mineDeleted: false, theirsDeleted: false }],
+    });
+    expect(resolveMerge(base, mine, theirs, ["theirs"])).toBe(theirs);
+    expect(merge(base, mine, base)).toEqual({ clean: true, text: mine });
+  });
+
   it("extracts section change and addition proposals", () => {
     const base = "# Intro\nOld body.\n";
     const proposed = "# Intro\nNew body.\n\n## Added\nExtra section.\n";
@@ -644,6 +657,26 @@ describe("sakuban artifacts", () => {
     expect(resolveLink(duplicate, "run", links[0]!).kind).toBe("ambiguous");
     expect(diagramNameFromPath("diagrams/payment-flow.excalidraw.png")).toBe("Payment Flow");
     expect(statechartNameFromPath(machine.path)).toBe("Checkout");
+  });
+  it("links artifacts by short name only when that leads to them alone", () => {
+    const at = (path: string) => ({ ...diagram, path, name: diagramNameFromPath(path) });
+    const top = at("diagrams/checkout.excalidraw.png");
+    const nested = at("diagrams/sub/flow.excalidraw.png");
+    const unique = buildWorkspace([], undefined, [top, nested, machine]);
+    expect(artifactWikilinkTarget(unique, top)).toBe("diagram:checkout");
+    expect(artifactWikilinkTarget(unique, machine)).toBe("statechart:checkout");
+    expect(artifactWikilinkTarget(unique, nested)).toBe(nested.path);
+
+    const colliding = [top, at("diagrams/sub/checkout.png"), at("checkout.png")];
+    const ws = buildWorkspace([], undefined, colliding);
+    for (const artifact of colliding) {
+      const target = artifactWikilinkTarget(ws, artifact);
+      expect(target).toBe(artifact.path);
+      expect(resolveLink(ws, "", { chapter: target, sectionId: null, label: null })).toMatchObject({
+        kind: "diagram",
+        path: artifact.path,
+      });
+    }
   });
   it("round trips distinct artifact references and ignores raw changes in revisions", () => {
     const ws = buildWorkspace(files, undefined, [machine, diagram]);
