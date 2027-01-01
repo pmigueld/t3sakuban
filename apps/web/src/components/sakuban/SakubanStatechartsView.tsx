@@ -646,19 +646,41 @@ export function SakubanStatechartsView({
     onRegisterDiscard?.(discard);
   });
 
-  const statecharts = listSpecArtifactsByKind(workspace, "statechart");
+  const allStatecharts = listSpecArtifactsByKind(workspace, "statechart");
   const scope = JSON.stringify([environmentId, projectId, workspaceRoot, specDir]);
-  const [pinned, setPinned] = useState<{ readonly scope: string; readonly path: string } | null>(
-    () => {
-      const initial = selectedPath ?? statecharts[0]?.path ?? null;
-      return initial ? { scope, path: initial } : null;
-    },
-  );
-  if (selectedPath === null && (pinned === null || pinned.scope !== scope) && statecharts[0]) {
+  const [dismissed, setDismissed] = useState<{
+    readonly scope: string;
+    readonly path: string;
+  } | null>(null);
+  if (
+    dismissed !== null &&
+    (dismissed.scope !== scope || !allStatecharts.some((item) => item.path === dismissed.path))
+  ) {
+    setDismissed(null);
+  }
+  const statecharts =
+    dismissed?.scope === scope
+      ? allStatecharts.filter((item) => item.path !== dismissed.path)
+      : allStatecharts;
+  const effectiveSelectedPath =
+    dismissed?.scope === scope && selectedPath === dismissed.path ? null : selectedPath;
+  const [pinned, setPinned] = useState<{
+    readonly scope: string;
+    readonly path: string | null;
+  } | null>(() => {
+    const initial = effectiveSelectedPath ?? statecharts[0]?.path ?? null;
+    return initial ? { scope, path: initial } : null;
+  });
+  if (
+    effectiveSelectedPath === null &&
+    (pinned === null || pinned.scope !== scope) &&
+    statecharts[0]
+  ) {
     setPinned({ scope, path: statecharts[0].path });
   }
   const activePath =
-    selectedPath ?? (pinned?.scope === scope ? pinned.path : null) ?? statecharts[0]?.path ?? null;
+    effectiveSelectedPath ??
+    (pinned?.scope === scope ? pinned.path : (statecharts[0]?.path ?? null));
   const activeArtifact: SpecArtifactDescriptor | null = activePath
     ? (statecharts.find((artifact) => artifact.path === activePath) ?? {
         kind: "statechart",
@@ -679,8 +701,13 @@ export function SakubanStatechartsView({
 
   const backlinks = activePath ? findArtifactBacklinks(workspace, "statechart", activePath) : [];
 
-  const selectPath = (nextPath: string | null) => {
-    setPinned(nextPath ? { scope, path: nextPath } : null);
+  const selectPath = (nextPath: string | null, deletedPath?: string) => {
+    if (deletedPath) {
+      setDismissed({ scope, path: deletedPath });
+    } else if (nextPath && dismissed?.scope === scope && dismissed.path === nextPath) {
+      setDismissed(null);
+    }
+    setPinned({ scope, path: nextPath });
     onSelectPath(nextPath);
   };
 
@@ -908,7 +935,10 @@ export function SakubanStatechartsView({
           availableEditors={availableEditors}
           onWorkspaceMutated={onWorkspaceMutated}
           onDeleted={() =>
-            selectPath(statecharts.find((item) => item.path !== activeArtifact.path)?.path ?? null)
+            selectPath(
+              statecharts.find((item) => item.path !== activeArtifact.path)?.path ?? null,
+              activeArtifact.path,
+            )
           }
           onRegisterFlush={registerPaneFlush}
           onRegisterDiscard={registerPaneDiscard}

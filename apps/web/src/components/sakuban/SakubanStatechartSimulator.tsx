@@ -77,7 +77,7 @@ function collectAvailableEvents(
   return [...events].sort();
 }
 
-function buildMachine(
+export function buildSimulationMachine(
   config: DeclarativeStatechart,
   guards: readonly string[],
   actions: readonly string[],
@@ -100,11 +100,35 @@ function buildMachine(
   );
 }
 
-type MachineInstance = ReturnType<typeof buildMachine>;
+type MachineInstance = ReturnType<typeof buildSimulationMachine>;
 type MachineSnapshot = ReturnType<typeof initialTransition<MachineInstance>>[0];
 
 function checkSnapshot(snapshot: MachineSnapshot) {
   if (snapshot.status === "error") throw snapshot.error;
+}
+
+export function stepSimulationSnapshot(
+  machine: MachineInstance,
+  currentSnapshot: MachineSnapshot,
+  eventName: string,
+) {
+  const historyValue = Object.fromEntries(
+    Object.entries(currentSnapshot.historyValue).map(([id, nodes]) => [
+      id,
+      nodes.map((node) => machine.getStateNodeById(node.id)),
+    ]),
+  );
+  // XState consults the snapshot's machine for guard implementations; remap history nodes to it.
+  const snapshot = machine.resolveState({
+    value: currentSnapshot.value,
+    context: currentSnapshot.context,
+    historyValue,
+  });
+  const [nextSnapshot, executableActions] = transition(machine, snapshot, {
+    type: eventName,
+  });
+  checkSnapshot(nextSnapshot);
+  return { nextSnapshot, executableActions };
 }
 
 export default function SakubanStatechartSimulator({
@@ -119,7 +143,7 @@ export default function SakubanStatechartSimulator({
 
   const machineResult = (() => {
     try {
-      const machine = buildMachine(config, guards, actions, guardValues);
+      const machine = buildSimulationMachine(config, guards, actions, guardValues);
       const [initialSnapshot] = initialTransition(machine);
       checkSnapshot(initialSnapshot);
       return { ok: true as const, machine, initialSnapshot };
@@ -177,16 +201,11 @@ export default function SakubanStatechartSimulator({
   const handleTriggerEvent = (eventName: string) => {
     if (!currentSnapshot) return;
     try {
-      // XState consults the snapshot's machine for guard implementations; preserve historyValue.
-      const snapshot = machineResult.machine.resolveState({
-        value: currentSnapshot.value,
-        context: currentSnapshot.context,
-        historyValue: currentSnapshot.historyValue,
-      });
-      const [nextSnapshot, executableActions] = transition(machineResult.machine, snapshot, {
-        type: eventName,
-      });
-      checkSnapshot(nextSnapshot);
+      const { nextSnapshot, executableActions } = stepSimulationSnapshot(
+        machineResult.machine,
+        currentSnapshot,
+        eventName,
+      );
       const entryId = activeSession.trace.length + 1;
       const actionCounts = new Map<string, number>();
       const firedActions = executableActions

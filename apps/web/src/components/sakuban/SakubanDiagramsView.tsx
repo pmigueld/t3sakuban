@@ -89,29 +89,52 @@ export interface SakubanDiagramsViewProps {
 }
 
 export function SakubanDiagramsView(props: SakubanDiagramsViewProps) {
-  const diagrams = listSpecArtifactsByKind(props.workspace, "diagram");
+  const allDiagrams = listSpecArtifactsByKind(props.workspace, "diagram");
   const scope = JSON.stringify([
     props.environmentId,
     props.projectId,
     props.workspaceRoot,
     props.specDir,
   ]);
-  const [pinned, setPinned] = useState<{ readonly scope: string; readonly path: string } | null>(
-    () => {
-      const initial = props.selectedPath ?? diagrams[0]?.path ?? null;
-      return initial ? { scope, path: initial } : null;
-    },
-  );
-  if (props.selectedPath === null && (pinned === null || pinned.scope !== scope) && diagrams[0]) {
+  const [dismissed, setDismissed] = useState<{
+    readonly scope: string;
+    readonly path: string;
+  } | null>(null);
+  if (
+    dismissed !== null &&
+    (dismissed.scope !== scope || !allDiagrams.some((item) => item.path === dismissed.path))
+  ) {
+    setDismissed(null);
+  }
+  const diagrams =
+    dismissed?.scope === scope
+      ? allDiagrams.filter((item) => item.path !== dismissed.path)
+      : allDiagrams;
+  const effectiveSelectedPath =
+    dismissed?.scope === scope && props.selectedPath === dismissed.path ? null : props.selectedPath;
+  const [pinned, setPinned] = useState<{
+    readonly scope: string;
+    readonly path: string | null;
+  } | null>(() => {
+    const initial = effectiveSelectedPath ?? diagrams[0]?.path ?? null;
+    return initial ? { scope, path: initial } : null;
+  });
+  if (
+    effectiveSelectedPath === null &&
+    (pinned === null || pinned.scope !== scope) &&
+    diagrams[0]
+  ) {
     setPinned({ scope, path: diagrams[0].path });
   }
   const path =
-    props.selectedPath ??
-    (pinned?.scope === scope ? pinned.path : null) ??
-    diagrams[0]?.path ??
-    null;
-  const handleSelectPath = (nextPath: string | null) => {
-    setPinned(nextPath ? { scope, path: nextPath } : null);
+    effectiveSelectedPath ?? (pinned?.scope === scope ? pinned.path : (diagrams[0]?.path ?? null));
+  const handleSelectPath = (nextPath: string | null, deletedPath?: string) => {
+    if (deletedPath) {
+      setDismissed({ scope, path: deletedPath });
+    } else if (nextPath && dismissed?.scope === scope && dismissed.path === nextPath) {
+      setDismissed(null);
+    }
+    setPinned({ scope, path: nextPath });
     props.onSelectPath(nextPath);
   };
   return (
@@ -147,7 +170,8 @@ function DiagramSession({
   onRegisterFlush,
   onRegisterDiscard,
   onDirtyChange,
-}: SakubanDiagramsViewProps & {
+}: Omit<SakubanDiagramsViewProps, "onSelectPath"> & {
+  onSelectPath: (path: string | null, deletedPath?: string) => void;
   path: string | null;
   diagrams: ReturnType<typeof listSpecArtifactsByKind>;
 }) {
@@ -398,7 +422,7 @@ function DiagramSession({
     controller.dispatch({ type: "DISCARD" });
     onDirtyChange?.(false);
     setDeleting(false);
-    onSelectPath(diagrams.find((item) => item.path !== path)?.path ?? null);
+    onSelectPath(diagrams.find((item) => item.path !== path)?.path ?? null, path);
   }
   const key = `${environmentId}:${projectId}:${path}:${source.nonce}`;
   const items =

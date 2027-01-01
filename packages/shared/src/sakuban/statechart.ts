@@ -10,6 +10,7 @@ export interface DeclarativeTransition {
 type TransitionSpec = string | DeclarativeTransition | readonly (string | DeclarativeTransition)[];
 export interface DeclarativeStateNode {
   readonly type?: "atomic" | "compound" | "parallel" | "final" | "history";
+  readonly history?: "shallow" | "deep";
   readonly initial?: string;
   readonly description?: string;
   readonly entry?: string | readonly string[];
@@ -51,12 +52,14 @@ function strings(value: unknown, key: string, multiple = true): string[] {
 }
 
 function validateNode(node: Record<string, unknown>, guards: Set<string>, actions: Set<string>) {
-  for (const key of ["description", "initial", "type"]) strings(node[key], key, false);
+  for (const key of ["description", "initial", "type", "history"]) strings(node[key], key, false);
   if (
     node.type !== undefined &&
     !["atomic", "compound", "parallel", "final", "history"].includes(String(node.type))
   )
     throw new Error("Invalid state type");
+  if (node.history !== undefined && !["shallow", "deep"].includes(String(node.history)))
+    throw new Error("Invalid history type");
   if (node.meta !== undefined) object(node.meta);
   strings(node.tags, "tags");
   for (const key of ["entry", "exit"])
