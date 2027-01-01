@@ -1,7 +1,16 @@
 import { chapterKeyOf, parseChapter, slugify } from "./parse.ts";
-import type { Chapter, LinkTarget, ResolvedLink, Section, SpecFileData } from "./types.ts";
+import type {
+  Chapter,
+  LinkTarget,
+  ResolvedLink,
+  Section,
+  SpecArtifactDescriptor,
+  SpecFileData,
+} from "./types.ts";
 
 export interface SpecWorkspace {
+  artifacts: readonly SpecArtifactDescriptor[];
+  artifactByPath: ReadonlyMap<string, SpecArtifactDescriptor>;
   chapters: Chapter[];
   chapterByKey: Map<string, Chapter>;
   sectionByRef: Map<string, Section>;
@@ -47,7 +56,11 @@ function unchangedChapter(previous: SpecWorkspace | undefined, file: SpecFileDat
     : null;
 }
 
-export function buildWorkspace(files: SpecFileData[], previous?: SpecWorkspace): SpecWorkspace {
+export function buildWorkspace(
+  files: SpecFileData[],
+  previous?: SpecWorkspace,
+  artifacts: readonly SpecArtifactDescriptor[] = [],
+): SpecWorkspace {
   const reused = new Set<Chapter>();
   const chapters = [...files]
     .sort((a, b) => comparePaths(a.path, b.path))
@@ -67,7 +80,14 @@ export function buildWorkspace(files: SpecFileData[], previous?: SpecWorkspace):
       sections.push(section);
     }
   }
-  const ws = { chapters, chapterByKey, sectionByRef, sections };
+  const ws = {
+    artifacts,
+    artifactByPath: new Map(artifacts.map((a) => [a.path, a])),
+    chapters,
+    chapterByKey,
+    sectionByRef,
+    sections,
+  };
   if (previous) indexWorkspace(ws, previous);
   return ws;
 }
@@ -296,6 +316,38 @@ export function resolveLink(
   link: LinkTarget,
 ): ResolvedLink {
   if (link.chapter) {
+    const target = link.chapter.toLowerCase();
+    const prefix = /^(diagram|statechart):/.exec(target);
+    const kind =
+      prefix?.[1] ??
+      (target.endsWith(".png")
+        ? "diagram"
+        : target.endsWith(".machine.json")
+          ? "statechart"
+          : null);
+    if (kind) {
+      const query = target.slice(prefix?.[0].length ?? 0).trim();
+      if (!query) return { kind: "broken" };
+      const suffix = kind === "diagram" ? /(?:\.excalidraw)?\.png$/ : /\.machine\.json$/;
+      const base = query.replace(suffix, "");
+      const slug = slugify(base);
+      const matches = ws.artifacts.filter((a) => {
+        if (a.kind !== kind) return false;
+        const path = a.path.toLowerCase();
+        if (query.includes("/")) return path === query;
+        return (
+          path.split("/").pop()?.replace(suffix, "") === base ||
+          a.name.toLowerCase() === base ||
+          (slug && slugify(a.name) === slug)
+        );
+      });
+      if (matches.length > 1)
+        return { kind: "ambiguous", candidates: matches.map((a) => a.path).sort(comparePaths) };
+      const artifact = matches[0];
+      return artifact
+        ? { kind: artifact.kind, path: artifact.path, name: artifact.name }
+        : { kind: "broken" };
+    }
     const chapter = resolveChapter(ws, link.chapter);
     if (!chapter) return { kind: "broken" };
     if (!link.sectionId) return { kind: "chapter", chapterKey: chapter.key };

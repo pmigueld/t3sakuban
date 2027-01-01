@@ -4808,6 +4808,10 @@ const layerWsRpc = (
           [WS_METHODS.sakubanGetThreadTelemetry]: (input) => sakuban.getThreadTelemetry(input),
           [WS_METHODS.sakubanGetSectionHistory]: (input) => sakuban.getSectionHistory(input),
           [WS_METHODS.sakubanCheckpoint]: (input) => sakuban.checkpoint(input),
+          [WS_METHODS.sakubanWriteDiagram]: (input) => sakuban.writeDiagram(input),
+          [WS_METHODS.sakubanReadStatechart]: (input) => sakuban.readStatechart(input),
+          [WS_METHODS.sakubanWriteStatechart]: (input) => sakuban.writeStatechart(input),
+          [WS_METHODS.sakubanDeleteArtifact]: (input) => sakuban.deleteArtifact(input),
           [WS_METHODS.filesystemBrowse]: (input) =>
             workspaceEntries.browse(input).pipe(
               Effect.mapError(

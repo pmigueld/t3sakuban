@@ -8,7 +8,7 @@ import {
   TrimmedNonEmptyString,
   type EnvironmentId,
   type ProjectId,
-  type ThreadId,
+  ThreadId,
 } from "@t3tools/contracts/baseSchemas";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import type { ProviderInteractionMode, RuntimeMode } from "@t3tools/contracts/providerPolicy";
@@ -28,6 +28,7 @@ import { environmentServerConfigsAtom } from "~/state/server";
 import { useAtomCommand } from "~/state/use-atom-command";
 
 export interface UseSakubanLaunchInput {
+  readonly beforeLaunch?: () => Promise<boolean>;
   readonly environmentId: EnvironmentId | null;
   readonly projectId: ProjectId | null;
 }
@@ -68,10 +69,16 @@ export function useSakubanLaunch(input: UseSakubanLaunchInput) {
 
     launchingRef.current = true;
     setLaunching(true);
+    if (input.beforeLaunch && !(await input.beforeLaunch())) {
+      launchingRef.current = false;
+      setLaunching(false);
+      return { createdThreadIds: [], failedCount: 0, prepared: null };
+    }
     const preparedResult = await prepareLaunchCmd({
       environmentId,
       input: {
         projectId,
+        attachmentCopies: request.models.length,
         sectionRef: TrimmedNonEmptyString.make(request.sectionRef),
         scope: request.scope,
         ...(request.expectedRevision
@@ -147,10 +154,12 @@ export function useSakubanLaunch(input: UseSakubanLaunchInput) {
     const interactionMode = request.interactionMode ?? "default";
 
     const settled = await Promise.all(
-      request.models.map((modelSelection) =>
-        launchThreadCmd({
+      request.models.map((modelSelection, index) => {
+        const threadId = ThreadId.make(randomUUID());
+        return launchThreadCmd({
           environmentId,
           input: {
+            threadId,
             commandId: CommandId.make(randomUUID()),
             projectId,
             title,
@@ -161,11 +170,11 @@ export function useSakubanLaunch(input: UseSakubanLaunchInput) {
             specOrigin,
             initialMessage: {
               text: prepared.promptText,
-              attachments: [],
+              attachments: prepared.attachmentSets?.[index] ?? [],
             },
           },
-        }),
-      ),
+        });
+      }),
     );
 
     launchingRef.current = false;

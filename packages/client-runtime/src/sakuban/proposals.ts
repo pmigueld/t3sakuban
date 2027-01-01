@@ -17,13 +17,20 @@ export function splitProposals(
   unlisted: string[];
 } {
   const contentByPath = new Map(currentFiles.map((file) => [file.path, file.content]));
+  const statechartCurrentByPath = new Map(
+    files
+      .filter((file) => file.path.endsWith(".machine.json"))
+      .map((file) => [file.path, file.currentContent]),
+  );
   const { proposals, beyond } = listProposals(
     files.map((file) => ({
       path: file.path,
       base: file.baseContent,
       proposed: file.proposedContent,
     })),
-    (path) => contentByPath.get(path) ?? null,
+    (path) =>
+      contentByPath.get(path) ??
+      (path.endsWith(".machine.json") ? (statechartCurrentByPath.get(path) ?? null) : null),
   );
   const pending: Proposal[] = [];
   const declinedProposals: Proposal[] = [];

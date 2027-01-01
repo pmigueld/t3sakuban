@@ -122,6 +122,9 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   [WS_METHODS.sakubanDeleteChapter]: AuthOrchestrationOperateScope,
   [WS_METHODS.sakubanRenameChapter]: AuthOrchestrationOperateScope,
   [WS_METHODS.sakubanPrepareLaunch]: AuthOrchestrationOperateScope,
+  [WS_METHODS.sakubanWriteDiagram]: AuthOrchestrationOperateScope,
+  [WS_METHODS.sakubanWriteStatechart]: AuthOrchestrationOperateScope,
+  [WS_METHODS.sakubanDeleteArtifact]: AuthOrchestrationOperateScope,
   [WS_METHODS.sakubanCheckpoint]: AuthSourceControlWriteScope,
 } as const;
 export type ClientGuardedRpcTag = keyof typeof CLIENT_GUARDED_RPC_SCOPES;

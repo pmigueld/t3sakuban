@@ -13,6 +13,7 @@ import {
   type Placement,
   type RunScope,
   type Section,
+  type SpecArtifactKind,
   type SpecWorkspace,
 } from "@t3tools/shared/sakuban";
 import { T, useGT } from "gt-react";
@@ -59,6 +60,7 @@ export interface SakubanColumnsCanvasProps {
   readonly revealKey?: string;
   readonly showTrail?: boolean;
   readonly onSelectSection: (ref: string) => void;
+  readonly onOpenArtifact?: ((kind: SpecArtifactKind, path: string) => void) | undefined;
   readonly onStartEdit: (ref: string) => void;
   readonly onCancelEdit: () => void;
   readonly onSaveSection: (ref: string, title: string, body: string) => void | Promise<unknown>;
@@ -149,6 +151,7 @@ export function SakubanColumnsCanvas({
   revealKey = "",
   showTrail = true,
   onSelectSection,
+  onOpenArtifact,
   onStartEdit,
   onCancelEdit,
   onSaveSection,
@@ -435,6 +438,7 @@ export function SakubanColumnsCanvas({
                         workspace={workspace}
                         chapterKey={group.chapterKey}
                         onSelectSection={onSelectSection}
+                        onOpenArtifact={onOpenArtifact}
                       />
                     </div>
                   ) : null}
@@ -547,6 +551,7 @@ export function SakubanColumnsCanvas({
                                   workspace={workspace}
                                   chapterKey={section.chapterKey}
                                   onSelectSection={onSelectSection}
+                                  onOpenArtifact={onOpenArtifact}
                                 />
                               </h3>
                               {renderCardMeta ? (
@@ -560,6 +565,7 @@ export function SakubanColumnsCanvas({
                               workspace={workspace}
                               chapterKey={section.chapterKey}
                               onSelectSection={onSelectSection}
+                              onOpenArtifact={onOpenArtifact}
                             />
                             {isSelected && isEmpty && canWrite ? (
                               <p className="text-sm text-muted-foreground italic">

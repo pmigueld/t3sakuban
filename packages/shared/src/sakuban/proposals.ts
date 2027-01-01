@@ -1,5 +1,6 @@
 import { sectionSource } from "./edit.ts";
 import { parseChapter } from "./parse.ts";
+import { statechartNameFromPath } from "./statechart.ts";
 import type { Chapter, Section } from "./types.ts";
 
 export type ProposalKind = "change" | "add" | "remove" | "new-chapter" | "remove-chapter";
@@ -152,6 +153,44 @@ function chapterProposals(file: ProposalFile, now: string, out: Proposal[]): boo
   return beyond;
 }
 
+/** A statechart has no sections to review one by one, so its proposal covers the whole file. */
+function statechartProposal(file: ProposalFile, now: string | null): Proposal | null {
+  const { path, base, proposed } = file;
+  const title = statechartNameFromPath(path);
+  const whole = { sectionId: null, beforeId: null };
+  if (proposed === null) {
+    if (now === null) return null;
+    return proposalOf(path, "remove-chapter", null, title, {
+      ...whole,
+      base: base ?? "",
+      current: now,
+      proposed: "",
+      insert: null,
+      edited: now !== base,
+    });
+  }
+  if (now === null) {
+    if (base !== null) return null;
+    return proposalOf(path, "new-chapter", null, title, {
+      ...whole,
+      base: "",
+      current: "",
+      proposed,
+      insert: proposed,
+      edited: false,
+    });
+  }
+  if (now === proposed) return null;
+  return proposalOf(path, "change", null, title, {
+    ...whole,
+    base: base ?? "",
+    current: now,
+    proposed,
+    insert: null,
+    edited: base !== null && now !== base,
+  });
+}
+
 export function listProposals(
   files: ProposalFile[],
   current: (path: string) => string | null,
@@ -161,6 +200,13 @@ export function listProposals(
   for (const file of files) {
     const { path } = file;
     const now = current(path);
+    if (path.endsWith(".machine.json")) {
+      const proposal = statechartProposal(file, now);
+      if (proposal) proposals.push(proposal);
+      // Deleted here but edited in the thread: there is no current text to accept it onto.
+      else if (now === null && file.proposed !== null) beyond.push(path);
+      continue;
+    }
     if (file.proposed === null) {
       if (now !== null) {
         proposals.push(

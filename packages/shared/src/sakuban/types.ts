@@ -60,6 +60,8 @@ export interface LinkTarget {
 }
 
 export type ResolvedLink =
+  | { kind: "diagram"; path: string; name: string }
+  | { kind: "statechart"; path: string; name: string }
   | { kind: "section"; ref: string; chapterKey: string; sectionId: string }
   | { kind: "chapter"; chapterKey: string }
   | { kind: "ambiguous"; candidates: string[] }
@@ -89,6 +91,8 @@ export interface ContextPart {
 }
 
 export interface CompiledContext {
+  readonly referencedDiagramPaths: readonly string[];
+  readonly referencedStatechartPaths: readonly string[];
   targetRef: string;
   scope: RunScope;
   revision: string;
@@ -147,4 +151,20 @@ export interface ColumnGroup {
 export interface SpecColumn {
   depth: number;
   groups: ColumnGroup[];
+}
+
+export type SpecArtifactKind = "diagram" | "statechart";
+
+export interface SpecArtifactDescriptor {
+  readonly kind: SpecArtifactKind;
+  readonly path: string;
+  readonly name: string;
+  readonly hash: string;
+  readonly contextHash: string;
+  readonly sizeBytes: number;
+  readonly mtimeMs: number;
+  readonly width?: number | null | undefined;
+  readonly height?: number | null | undefined;
+  /** Compact deterministic text for Run context. */
+  readonly summaryText: string;
 }

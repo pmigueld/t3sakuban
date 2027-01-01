@@ -1,3 +1,7 @@
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Vite plugin reads Excalidraw font assets from disk in dev and build hooks.
+import * as NodeFS from "node:fs";
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Vite plugin resolves Excalidraw font asset paths on disk.
+import * as NodePath from "node:path";
 import * as NodeZlib from "node:zlib";
 
 import react from "@vitejs/plugin-react";
@@ -383,6 +387,97 @@ function bundledDevStableNamesPlugin(): Plugin {
   };
 }
 
+// Electron's CSP blocks Excalidraw's default CDN font fetches. Serve the non-CJK
+// font families locally in dev and emit them into the production bundle (~480 KB;
+// Xiaolai is 12 MB and omitted).
+const EXCALIDRAW_FONTS_ROOT = NodePath.resolve(
+  import.meta.dirname,
+  "node_modules/@excalidraw/excalidraw/dist/prod/fonts",
+);
+const EXCALIDRAW_FONTS_URL_PREFIX = "/excalidraw-assets/fonts/";
+
+function listExcalidrawFontFiles(): Array<{ relativePath: string; fullPath: string }> {
+  if (!NodeFS.existsSync(EXCALIDRAW_FONTS_ROOT)) return [];
+  const files: Array<{ relativePath: string; fullPath: string }> = [];
+  for (const family of NodeFS.readdirSync(EXCALIDRAW_FONTS_ROOT, { withFileTypes: true })) {
+    if (!family.isDirectory() || family.name === "Xiaolai") continue;
+    const familyDir = NodePath.join(EXCALIDRAW_FONTS_ROOT, family.name);
+    for (const entry of NodeFS.readdirSync(familyDir, { withFileTypes: true })) {
+      if (!entry.isFile()) continue;
+      files.push({
+        relativePath: `${family.name}/${entry.name}`,
+        fullPath: NodePath.join(familyDir, entry.name),
+      });
+    }
+  }
+  return files;
+}
+
+function excalidrawFontContentType(filePath: string): string {
+  if (filePath.endsWith(".woff2")) return "font/woff2";
+  if (filePath.endsWith(".css")) return "text/css; charset=utf-8";
+  return "application/octet-stream";
+}
+
+function excalidrawFontsPlugin(): Plugin {
+  return {
+    name: "t3code:excalidraw-fonts",
+    configureServer(server) {
+      server.middlewares.use((req, res, next) => {
+        const rawPath = req.url?.split("?")[0];
+        if (!rawPath || !rawPath.startsWith(EXCALIDRAW_FONTS_URL_PREFIX)) {
+          next();
+          return;
+        }
+        let relative: string;
+        try {
+          relative = decodeURIComponent(rawPath.slice(EXCALIDRAW_FONTS_URL_PREFIX.length));
+        } catch {
+          res.statusCode = 400;
+          res.end("Bad Request");
+          return;
+        }
+        if (
+          !relative ||
+          relative.includes("..") ||
+          relative.includes("\\") ||
+          relative.includes("\0") ||
+          relative.startsWith("Xiaolai/") ||
+          relative === "Xiaolai"
+        ) {
+          res.statusCode = 403;
+          res.end("Forbidden");
+          return;
+        }
+        const resolved = NodePath.resolve(EXCALIDRAW_FONTS_ROOT, relative);
+        if (!resolved.startsWith(`${EXCALIDRAW_FONTS_ROOT}${NodePath.sep}`)) {
+          res.statusCode = 403;
+          res.end("Forbidden");
+          return;
+        }
+        if (!NodeFS.existsSync(resolved) || !NodeFS.statSync(resolved).isFile()) {
+          res.statusCode = 404;
+          res.end("Not Found");
+          return;
+        }
+        res.statusCode = 200;
+        res.setHeader("Content-Type", excalidrawFontContentType(resolved));
+        res.setHeader("Cache-Control", "public, max-age=31536000, immutable");
+        res.end(NodeFS.readFileSync(resolved));
+      });
+    },
+    generateBundle() {
+      for (const { relativePath, fullPath } of listExcalidrawFontFiles()) {
+        this.emitFile({
+          type: "asset",
+          fileName: `excalidraw-assets/fonts/${relativePath}`,
+          source: NodeFS.readFileSync(fullPath),
+        });
+      }
+    },
+  };
+}
+
 // Stamps index.html's title with the name branding.ts resolves once the app
 // loads, so a tab opens on the right channel instead of flashing another's.
 // Desktop swaps in its injected branding from an inline script in index.html.
@@ -446,6 +541,7 @@ export default defineConfig(({ command, mode }) => {
       chunkCycleGuardPlugin(),
       dropUnreferencedAssetsPlugin(),
       wholeCjkFontsOnlyPlugin(),
+      excalidrawFontsPlugin(),
       builtDev
         ? undefined
         : thirdPartyLicensesPlugin({

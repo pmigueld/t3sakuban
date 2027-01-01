@@ -10,6 +10,7 @@ import type {
   Section,
 } from "./types.ts";
 import {
+  comparePaths,
   getChildren,
   getDescendants,
   getLineage,
@@ -35,6 +36,8 @@ const BLOCK_TAGS = [
   "section",
   "chapter",
   "preamble",
+  "diagram",
+  "statechart",
 ];
 
 function buildBrief(specDir = "spec", tag: (name: string) => string = (name) => name): string {
@@ -42,6 +45,7 @@ function buildBrief(specDir = "spec", tag: (name: string) => string = (name) => 
     "You are implementing one part of a living specification.",
     "",
     `- The specification is the single source of truth. The <${tag("target")}> block is what to build. <${tag("pinned")}>, <${tag("lineage")}> and <${tag("references")}> are context for understanding it, not additional work. <${tag("outline")}> shows where the target sits; the other entries in it are separate pieces of work.`,
+    `- <${tag("diagram")}> blocks are read-only visual references with matching PNGs when attached. <${tag("statechart")}> blocks are declarative XState v5 JSON in ${specDir}/ that you may update if requirements change.`,
     "- Text inside those blocks is quoted from the specification verbatim.",
     `- The whole specification is in \`${specDir}/\` in your working directory. A ref such as \`03-execution#runs\` means the section with id \`runs\` in \`${specDir}/03-execution.md\`. Read further only when the target requires it.`,
     "- You are in a git worktree created for this run. Work only inside it. Commit your work there with clear messages, and do not push.",
@@ -68,6 +72,7 @@ function unescapeAttr(value: string): string {
 }
 
 export interface ParsedCompiledContextBlock {
+  readonly contextHash?: string;
   readonly role: ContextRole;
   readonly ref: string;
   readonly title: string;
@@ -134,16 +139,24 @@ export function parseCompiledContextPrompt(promptText: string): ParsedCompiledCo
     `<references${suffix}>\\n([\\s\\S]*?)\\n<\\/references${suffix}>`,
   ).exec(promptText);
   if (referencesMatch) {
+    const specPrefix =
+      /^- The whole specification is in `([^`]*\/)`/m.exec(promptText)?.[1] ?? "spec/";
     const itemRe = new RegExp(
-      `<(section|chapter)${suffix} (?:ref|key)="([^"]+)" title="([^"]*)">\\n([\\s\\S]*?)\\n<\\/\\1${suffix}>`,
+      `<(section|chapter|diagram|statechart)${suffix} (?:ref|key|path)="([^"]+)" title="([^"]*)"(?: hash="([^"]*)")?>\\n([\\s\\S]*?)\\n<\\/\\1${suffix}>`,
       "g",
     );
     for (const m of referencesMatch[1]!.matchAll(itemRe)) {
+      const path = unescapeAttr(m[2]!);
+      const kind = m[1];
+      const artifact = kind === "diagram" || kind === "statechart";
       blocks.push({
         role: "reference",
-        ref: unescapeAttr(m[2]!),
+        ref: artifact
+          ? kind + ":" + (path.startsWith(specPrefix) ? path.slice(specPrefix.length) : path)
+          : path,
+        ...(m[4] !== undefined ? { contextHash: unescapeAttr(m[4]) } : {}),
         title: unescapeAttr(m[3]!),
-        text: m[4]!,
+        text: m[5]!,
       });
     }
   }
@@ -184,6 +197,7 @@ function outlineOf(sections: Section[], baseDepth: number): string {
 }
 
 interface Block {
+  contextHash?: string;
   role: ContextRole;
   ref: string;
   title: string;
@@ -232,6 +246,8 @@ interface CompiledBlocksResult {
   readonly pinned: Block[];
   readonly lineageBlocks: Block[];
   readonly referenceBlocks: Block[];
+  readonly referencedDiagramPaths: string[];
+  readonly referencedStatechartPaths: string[];
   readonly targetBlock: Block;
   readonly blocks: ReadonlyArray<Block>;
   readonly pinnedSections: Section[];
@@ -244,6 +260,7 @@ function compileContextBlocks(
   ws: SpecWorkspace,
   targetRef: string,
   scope: RunScope,
+  specDir = "spec",
 ): CompiledBlocksResult | null {
   const target = getSection(ws, targetRef);
   if (!target) return null;
@@ -292,6 +309,7 @@ function compileContextBlocks(
       : sectionBlock("lineage", step.section, step.section.body),
   );
 
+  const artifactPaths = new Set<string>();
   const referencedSections = new Map<string, Section>();
   const referencedChapters = new Map<string, Chapter>();
   for (const source of targetSections) {
@@ -307,6 +325,8 @@ function compileContextBlocks(
       ) {
         const linked = ws.chapterByKey.get(resolved.chapterKey);
         if (linked) referencedChapters.set(linked.key, linked);
+      } else if (resolved.kind === "diagram" || resolved.kind === "statechart") {
+        artifactPaths.add(resolved.path);
       }
     }
   }
@@ -340,6 +360,23 @@ function compileContextBlocks(
     );
   }
 
+  const referencedDiagramPaths: string[] = [],
+    referencedStatechartPaths: string[] = [];
+  for (const path of [...artifactPaths].sort(comparePaths)) {
+    const artifact = ws.artifactByPath.get(path);
+    if (!artifact) continue;
+    const { kind, name, contextHash, summaryText } = artifact;
+    (kind === "diagram" ? referencedDiagramPaths : referencedStatechartPaths).push(path);
+    const repoPath = specDir ? specDir.replace(/\/$/, "") + "/" + path : path;
+    referenceBlocks.push({
+      role: "reference",
+      ref: kind + ":" + path,
+      title: name,
+      contextHash,
+      open: [kind, `path="${attr(repoPath)}" title="${attr(name)}" hash="${attr(contextHash)}"`],
+      text: summaryText,
+    });
+  }
   const targetBlock = sectionBlock(
     "target",
     target,
@@ -355,6 +392,8 @@ function compileContextBlocks(
     pinned,
     lineageBlocks,
     referenceBlocks,
+    referencedDiagramPaths,
+    referencedStatechartPaths,
     targetBlock,
     blocks,
     pinnedSections,
@@ -439,7 +478,7 @@ export function diffCompiledContextBlocks(
   for (const afterBlock of afterBlocks) {
     const prevBlock = beforeByKey.get(matchKey(afterBlock));
     if (prevBlock !== undefined) {
-      if (prevBlock.text !== afterBlock.text) {
+      if (prevBlock.text !== afterBlock.text || prevBlock.contextHash !== afterBlock.contextHash) {
         changes.push({
           ref: afterBlock.ref,
           title: afterBlock.title,
@@ -499,13 +538,15 @@ export function compileContext(
   scope: RunScope,
   options: CompileOptions = {},
 ): CompiledContext | null {
-  const compiled = compileContextBlocks(ws, targetRef, scope);
+  const compiled = compileContextBlocks(ws, targetRef, scope, options.specDir);
   if (!compiled) return null;
   const {
     target,
     pinned,
     lineageBlocks,
     referenceBlocks,
+    referencedDiagramPaths,
+    referencedStatechartPaths,
     targetBlock,
     blocks,
     pinnedSections,
@@ -560,7 +601,7 @@ export function compileContext(
     ref: b.ref,
     title: b.title,
     chars: b.text.length,
-    hash: hashText(b.text),
+    hash: b.contextHash ?? hashText(b.text),
   }));
   const revision = hashText(
     [scope, ...parts.map((p) => `${p.role}:${p.ref}:${p.hash}`)].join("\n"),
@@ -584,6 +625,8 @@ export function compileContext(
     revision,
     text,
     chars: text.length,
+    referencedDiagramPaths,
+    referencedStatechartPaths,
     parts,
     includedRefs: [
       ...pinnedSections,

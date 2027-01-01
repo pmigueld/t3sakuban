@@ -1,7 +1,14 @@
-import type { Section, SpecWorkspace } from "@t3tools/shared/sakuban";
+import {
+  resolveLink,
+  type Section,
+  type SpecArtifactDescriptor,
+  type SpecArtifactKind,
+  type SpecWorkspace,
+} from "@t3tools/shared/sakuban";
 import { T, useGT } from "gt-react";
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 
+import { Badge } from "~/components/ui/badge";
 import { Button } from "~/components/ui/button";
 import { isMacPlatform } from "~/lib/utils";
 
@@ -24,6 +31,63 @@ function activeWikilinkQuery(
   const fragment = before.slice(open + 2);
   if (fragment.includes("]]") || fragment.includes("\n")) return null;
   return { start: open, query: fragment };
+}
+
+const MAX_SUGGESTIONS = 6;
+/** Kept for diagrams and statecharts when sections alone would fill the list. */
+const ARTIFACT_SUGGESTIONS = 3;
+
+interface WikilinkSuggestion {
+  readonly key: string;
+  readonly title: string;
+  readonly detail: string;
+  readonly link: string;
+  readonly artifactKind: SpecArtifactKind | null;
+}
+
+function artifactTarget(workspace: SpecWorkspace, artifact: SpecArtifactDescriptor): string {
+  const slug = artifact.path
+    .replace(/^(?:diagrams|statecharts)\//i, "")
+    .replace(/(?:(?:\.excalidraw)?\.png|\.machine\.json)$/i, "");
+  const short = `${artifact.kind}:${slug}`;
+  const resolved = resolveLink(workspace, "", { chapter: short, sectionId: null, label: null });
+  // A slug in a subfolder, or one two files share, only resolves by its full path.
+  return resolved.kind === artifact.kind && resolved.path === artifact.path
+    ? short
+    : `${artifact.kind}:${artifact.path}`;
+}
+
+function suggestWikilinks(
+  workspace: SpecWorkspace,
+  ownRef: string,
+  rawQuery: string,
+): WikilinkSuggestion[] {
+  const query = rawQuery.trim().toLowerCase();
+  const matches = (...names: string[]) => names.some((name) => name.toLowerCase().includes(query));
+  const artifacts = workspace.artifacts
+    .map((artifact) => ({ artifact, target: artifactTarget(workspace, artifact) }))
+    .filter(({ artifact, target }) => matches(artifact.name, target, artifact.path));
+  const sections = workspace.sections
+    .filter((section) => section.ref !== ownRef && matches(section.title, section.ref))
+    .slice(0, MAX_SUGGESTIONS - Math.min(artifacts.length, ARTIFACT_SUGGESTIONS));
+  return [
+    ...sections.map((section): WikilinkSuggestion => ({
+      key: section.ref,
+      title: section.title,
+      detail: section.ref,
+      link: `[[${section.ref}|${section.title}]]`,
+      artifactKind: null,
+    })),
+    ...artifacts
+      .slice(0, MAX_SUGGESTIONS - sections.length)
+      .map(({ artifact, target }): WikilinkSuggestion => ({
+        key: `${artifact.kind}:${artifact.path}`,
+        title: artifact.name,
+        detail: artifact.path,
+        link: `[[${target}|${artifact.name}]]`,
+        artifactKind: artifact.kind,
+      })),
+  ];
 }
 
 export function SakubanSectionEditor({
@@ -71,25 +135,12 @@ export function SakubanSectionEditor({
   }, []);
 
   const wikilink = activeWikilinkQuery(body, cursorPos);
-  const suggestions = wikilink
-    ? workspace.sections
-        .filter((candidate) => {
-          if (candidate.ref === section.ref) return false;
-          const q = wikilink.query.toLowerCase();
-          return (
-            q.length === 0 ||
-            candidate.title.toLowerCase().includes(q) ||
-            candidate.ref.toLowerCase().includes(q)
-          );
-        })
-        .slice(0, 6)
-    : [];
+  const suggestions = wikilink ? suggestWikilinks(workspace, section.ref, wikilink.query) : [];
 
-  const insertWikilink = (target: Section) => {
+  const insertWikilink = ({ link }: WikilinkSuggestion) => {
     if (!wikilink) return;
     const before = body.slice(0, wikilink.start);
     const after = body.slice(cursorPos);
-    const link = `[[${target.ref}|${target.title}]]`;
     const next = `${before}${link}${after}`;
     const nextCursor = before.length + link.length;
     setBody(next);
@@ -202,7 +253,7 @@ export function SakubanSectionEditor({
             setCursorPos(event.currentTarget.selectionStart ?? 0);
           }}
           onKeyDown={handleBodyKeyDown}
-          placeholder={gt`Write specification prose... Type [[ to link another section.`}
+          placeholder={gt`Write specification prose... Type [[ to link a section, diagram, or statechart.`}
           rows={4}
           className="w-full resize-none bg-transparent font-mono text-xs leading-relaxed text-foreground/90 outline-none placeholder:text-muted-foreground/50"
         />
@@ -210,7 +261,7 @@ export function SakubanSectionEditor({
           <div className="absolute right-0 left-0 z-20 mt-1 max-h-48 overflow-y-auto rounded-md border border-border bg-popover p-1 shadow-md">
             {suggestions.map((candidate, index) => (
               <button
-                key={candidate.ref}
+                key={candidate.key}
                 type="button"
                 onMouseDown={(event) => {
                   event.preventDefault();
@@ -222,9 +273,16 @@ export function SakubanSectionEditor({
                     : "text-foreground hover:bg-accent/60"
                 }`}
               >
-                <span className="truncate font-medium">{candidate.title}</span>
-                <span className="shrink-0 font-mono text-2xs text-muted-foreground">
-                  {candidate.ref}
+                <span className="flex min-w-0 items-center gap-1.5">
+                  <span className="truncate font-medium">{candidate.title}</span>
+                  {candidate.artifactKind === null ? null : (
+                    <Badge size="sm" variant="secondary">
+                      {candidate.artifactKind === "diagram" ? <T>Diagram</T> : <T>Statechart</T>}
+                    </Badge>
+                  )}
+                </span>
+                <span className="max-w-1/2 shrink-0 truncate font-mono text-2xs text-muted-foreground">
+                  {candidate.detail}
                 </span>
               </button>
             ))}

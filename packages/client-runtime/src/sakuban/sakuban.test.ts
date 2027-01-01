@@ -7,6 +7,12 @@ import { buildWorkspace, compileContext, hashText } from "@t3tools/shared/sakuba
 import type { EnvironmentProject, EnvironmentThreadShell } from "../state/models.ts";
 import type { ProjectGroupingSettings } from "../state/projectGrouping.ts";
 import {
+  createSpecEditSession,
+  transitionSpecEditSession,
+  SpecSaveController,
+  type SpecSaveResult,
+  findArtifactBacklinks,
+  listSpecArtifactsByKind,
   buildProjectOverviewModel,
   canApplyRedoEntry,
   canApplyUndoEntry,
@@ -546,4 +552,171 @@ describe("splitProposals", () => {
     expect(filtered.declined).toHaveLength(1);
     expect(filtered.declined[0]?.key).toBe(initial.pending[0]?.key);
   });
+});
+
+describe("spec edit sessions", () => {
+  const initial = { path: "a.md", savedHash: "h0", savedValue: "a" };
+  const clean = createSpecEditSession(initial);
+  const step = transitionSpecEditSession<string>;
+  const dirty = step(clean, { type: "EDIT", value: "b" });
+  const saving = step(dirty, { type: "SAVE_START" });
+  const newer = step(saving, { type: "EDIT", value: "c" });
+  const remote = { type: "REMOTE_SYNC", hash: "remote", value: "external" } as const;
+  const conflict = {
+    type: "SAVE_CONFLICT",
+    remoteHash: "remote",
+    remoteValue: "external",
+    message: "changed",
+  } as const;
+
+  it("reverts drafts and advances the base without replacing a newer edit", () => {
+    expect(step(clean, { type: "EDIT", value: "A", equals: (a, b) => a.toLowerCase() === b })).toBe(
+      clean,
+    );
+    expect(step(dirty, { type: "EDIT", value: "a" })).toEqual(clean);
+    expect(saving).toMatchObject({ kind: "saving", inFlightValue: "b" });
+    expect(newer.kind).toBe("savingDirty");
+    expect(step(newer, { type: "EDIT", value: "b" })).toEqual(saving);
+    const latest = step(newer, { type: "EDIT", value: "d" });
+    const next = step(latest, { type: "SAVE_OK", savedHash: "h1", savedValue: "B" });
+    expect(next).toMatchObject({
+      kind: "dirty",
+      savedHash: "h1",
+      savedValue: "B",
+      draftValue: "d",
+    });
+    expect(
+      step(step(next, { type: "SAVE_START" }), {
+        type: "SAVE_OK",
+        savedHash: "h2",
+        savedValue: "D",
+      }),
+    ).toMatchObject({ kind: "clean", draftValue: "D" });
+  });
+
+  it("reloads only clean sessions and preserves drafts on errors and conflicts", () => {
+    const loaded = step(clean, remote);
+    expect(loaded).toMatchObject({ kind: "clean", draftValue: "external", savedHash: "remote" });
+    expect(step(dirty, { type: "DISCARD" })).toEqual(clean);
+    expect(step(step(dirty, remote), { type: "ACCEPT_REMOTE" })).toEqual(loaded);
+    for (const state of [saving, newer]) {
+      const failed = step(state, { type: "SAVE_ERROR", message: "offline" });
+      expect(failed).toMatchObject({
+        kind: "dirty",
+        draftValue: state.draftValue,
+        errorMessage: "offline",
+      });
+      const blocked = step(state, conflict);
+      expect(blocked).toMatchObject({ kind: "conflict", draftValue: state.draftValue });
+      for (const local of [dirty, state, blocked])
+        expect(step(local, remote).draftValue).toBe(local.draftValue);
+      expect(step(blocked, { type: "ACCEPT_REMOTE" })).toEqual(loaded);
+      expect(step(blocked, { type: "DISCARD" })).toEqual(clean);
+      const edited = step(blocked, { type: "EDIT", value: "retry" });
+      expect(edited.kind).toBe("dirty");
+      expect(edited).not.toHaveProperty("conflictMessage");
+    }
+  });
+
+  it("shares a flush through the debounced write and coalesced follow-up", async () => {
+    const first = Promise.withResolvers<SpecSaveResult<string>>();
+    const second = Promise.withResolvers<SpecSaveResult<string>>();
+    const started = Promise.withResolvers<void>();
+    const writes: string[] = [];
+    const controller = new SpecSaveController({
+      ...initial,
+      debounceMs: 500,
+      save: ({ value, savedHash }) => {
+        writes.push(`${savedHash}:${value}`);
+        if (writes.length === 1) return first.promise;
+        started.resolve();
+        return second.promise;
+      },
+    });
+    const { subscribe, getState } = controller;
+    const states: string[] = [];
+    const unsubscribe = subscribe(() => states.push(getState().kind));
+    controller.edit("b");
+    controller.edit("c");
+    expect(writes).toEqual([]);
+    const flush = controller.flush();
+    controller.edit("d");
+    controller.edit("e");
+    expect(controller.flush()).toBe(flush);
+    expect(writes).toEqual(["h0:c"]);
+    first.resolve({ type: "SAVE_OK", savedHash: "h1", savedValue: "c" });
+    await started.promise;
+    expect(writes).toEqual(["h0:c", "h1:e"]);
+    expect(controller.flush()).toBe(flush);
+    second.resolve({ type: "SAVE_OK", savedHash: "h2", savedValue: "e" });
+    expect(await flush).toBe(true);
+    expect(getState()).toMatchObject({ kind: "clean", savedHash: "h2", draftValue: "e" });
+    expect(states.at(-1)).toBe("clean");
+    unsubscribe();
+    controller.dispose();
+  });
+
+  it("stops on errors and conflicts until explicitly recovered", async () => {
+    let attempts = 0;
+    const controller = new SpecSaveController({
+      ...initial,
+      save: () => {
+        if (++attempts === 1) return Promise.reject(new Error("offline"));
+        return Promise.resolve(conflict);
+      },
+    });
+    controller.edit("b");
+    expect(await controller.flush()).toBe(false);
+    expect(controller.getState()).toMatchObject({ kind: "dirty", draftValue: "b" });
+    expect(await controller.flush()).toBe(false);
+    expect(controller.getState()).toMatchObject({ kind: "conflict", draftValue: "b" });
+    expect(await controller.flush()).toBe(false);
+    expect(attempts).toBe(2);
+    controller.dispatch({ type: "ACCEPT_REMOTE" });
+    expect(await controller.flush()).toBe(true);
+    controller.dispose();
+  });
+});
+
+it("resolves named and path backlinks once per section and tracks referenced context drift", () => {
+  const diagram = {
+    kind: "diagram",
+    path: "diagrams/login.png",
+    name: "login",
+    hash: "a",
+    contextHash: "ctx",
+    summaryText: "flow",
+    sizeBytes: 1,
+    mtimeMs: 1,
+  } as const;
+  const chart = { ...diagram, kind: "statechart", path: "charts/login.machine.json" } as const;
+  const files = [
+    "# One\n[[diagram:login]] [[diagrams/login.png]] [[statechart:login]]",
+    "# Two\n[[charts/login.machine.json]] [[diagrams/login.png]]\n## Other\n[[diagram:missing]]",
+  ].map((content, i) => ({ path: `ch${i}.md`, content, hash: hashText(content), mtimeMs: 1 }));
+  const ws = buildWorkspace(files, undefined, [diagram, chart]);
+  for (const artifact of [diagram, chart]) {
+    expect(listSpecArtifactsByKind(ws, artifact.kind)).toEqual([artifact]);
+    expect(findArtifactBacklinks(ws, artifact.kind, artifact.path).map((s) => s.title)).toEqual([
+      "One",
+      "Two",
+    ]);
+  }
+  expect(listSpecArtifactsByKind(null, "diagram")).toEqual([]);
+  const sectionRef = ws.sections[0]!.ref;
+  const revision = compileContext(ws, sectionRef, "slice")!.revision;
+  const thread = makeThread({ specOrigin: { sectionRef, scope: "slice", revision } });
+  expect(isSpecThreadDrifted(thread, ws)).toBe(false);
+  expect(
+    isSpecThreadDrifted(thread, buildWorkspace(files, ws, [{ ...diagram, hash: "new" }, chart])),
+  ).toBe(false);
+  expect(
+    isSpecThreadDrifted(
+      thread,
+      buildWorkspace(files, ws, [
+        { ...diagram, contextHash: "new", summaryText: "updated" },
+        chart,
+      ]),
+    ),
+  ).toBe(true);
 });

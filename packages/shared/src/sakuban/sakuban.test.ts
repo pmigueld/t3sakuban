@@ -1,6 +1,17 @@
 import { describe, expect, it } from "vite-plus/test";
 import {
   alignmentTargets,
+  defaultStatechartTemplate,
+  diagramNameFromPath,
+  diffCompiledContextBlocks,
+  extractExcalidrawPngEnvelope,
+  extractPngTextChunk,
+  parsePngDimensions,
+  parseStatechartConfig,
+  statechartNameFromPath,
+  statechartToMermaid,
+  summarizeExcalidrawScene,
+  type SpecArtifactDescriptor,
   buildColumns,
   buildSpecContinuationMessage,
   buildWorkspace,
@@ -324,6 +335,57 @@ describe("sakuban merge & proposals", () => {
     expect(result.proposals[0]?.key).toBe("01-intro.md#intro");
     expect(result.proposals[1]?.key).toBe("01-intro.md#added");
   });
+
+  it("proposes statecharts as whole files instead of parsing them as Markdown", () => {
+    const path = "statecharts/sign-in.machine.json";
+    const base = defaultStatechartTemplate("sign-in");
+    const edited = base.replace('"idle"', '"waiting"');
+    // Would be listed as a section if the file went through the Markdown parser.
+    const proposed = `${base}\n# Not a heading`;
+    const list = (file: { base: string | null; proposed: string | null }, now: string | null) =>
+      listProposals([{ path, ...file }], () => now);
+    const whole = { key: path, path, title: "Sign In", sectionId: null, beforeId: null };
+
+    expect(list({ base: null, proposed }, null)).toEqual({
+      proposals: [
+        {
+          ...whole,
+          kind: "new-chapter",
+          base: "",
+          current: "",
+          proposed,
+          insert: proposed,
+          edited: false,
+        },
+      ],
+      beyond: [],
+    });
+    expect(list({ base, proposed }, edited)).toEqual({
+      proposals: [
+        { ...whole, kind: "change", base, current: edited, proposed, insert: null, edited: true },
+      ],
+      beyond: [],
+    });
+    expect(list({ base, proposed }, base).proposals[0]?.edited).toBe(false);
+    expect(list({ base, proposed: null }, base)).toEqual({
+      proposals: [
+        {
+          ...whole,
+          kind: "remove-chapter",
+          base,
+          current: base,
+          proposed: "",
+          insert: null,
+          edited: false,
+        },
+      ],
+      beyond: [],
+    });
+
+    expect(list({ base, proposed }, proposed)).toEqual({ proposals: [], beyond: [] });
+    expect(list({ base, proposed: null }, null)).toEqual({ proposals: [], beyond: [] });
+    expect(list({ base, proposed }, null)).toEqual({ proposals: [], beyond: [path] });
+  });
 });
 
 describe("sakuban columns", () => {
@@ -359,5 +421,268 @@ describe("sakuban columns", () => {
     expect(targets.get(0)).toEqual(["01-doc#root"]);
     expect(targets.get(1)).toEqual(["01-doc#child-a"]);
     expect(targets.get(2)).toEqual(["01-doc#grandchild"]);
+  });
+});
+
+describe("sakuban artifacts", () => {
+  function png(payload: string) {
+    const bytes = (s: string) => Array.from(s, (c) => c.charCodeAt(0));
+    const uint = (n: number) => [n >>> 24, n >>> 16, n >>> 8, n];
+    const chunk = (type: string, data: number[]) => [
+      ...uint(data.length),
+      ...bytes(type),
+      ...data,
+      ...uint(0),
+    ];
+    return Uint8Array.from([
+      137,
+      80,
+      78,
+      71,
+      13,
+      10,
+      26,
+      10,
+      ...chunk("IHDR", [...uint(512), ...uint(320), 8, 6, 0, 0, 0]),
+      ...chunk("tEXt", bytes("other\0test")),
+      ...chunk("tEXt", bytes("application/vnd.excalidraw+json\0" + payload)),
+      ...chunk("IEND", []),
+    ]);
+  }
+  it("reads PNG headers and raw, UTF-8 and compressed scenes without interpreting compressed bytes", () => {
+    const raw = '{"type":"excalidraw"}';
+    const bytes = png(raw);
+    expect(parsePngDimensions(bytes)).toEqual({ width: 512, height: 320 });
+    expect(extractPngTextChunk(bytes, "other")).toBe("test");
+    expect(extractExcalidrawPngEnvelope(bytes)).toEqual({ kind: "text", text: raw });
+    expect(extractExcalidrawPngEnvelope(bytes.slice(0, -13))).toBeNull();
+    expect(extractExcalidrawPngEnvelope(png("!"))).toBeNull();
+    const encoded = String.fromCharCode(...new TextEncoder().encode("✨"));
+    for (const compressed of [true, false]) {
+      expect(
+        extractExcalidrawPngEnvelope(
+          png(JSON.stringify({ encoding: "bstring", compressed, encoded })),
+        ),
+      ).toEqual(
+        compressed
+          ? { kind: "deflate", data: new TextEncoder().encode("✨") }
+          : { kind: "text", text: "✨" },
+      );
+    }
+    bytes.fill(0, 16, 20);
+    expect(parsePngDimensions(bytes)).toBeNull();
+    bytes[0] = 0;
+    expect(extractPngTextChunk(bytes, "other")).toBeNull();
+  });
+  it("summarizes bound text and edges independently of order and viewport", () => {
+    const elements = [
+      null,
+      { type: "frame", name: "Cart" },
+      { id: "a", type: "rectangle" },
+      { type: "text", containerId: "a", text: "Buy" },
+      { type: "text", id: "b", text: "Paid" },
+      { type: "arrow", id: "c", startBinding: { elementId: "a" }, endBinding: { elementId: "b" } },
+      { type: "text", containerId: "c", text: "OK" },
+    ];
+    const result = summarizeExcalidrawScene({ elements }, "Flow", "spec/a.png");
+    expect(result.summaryText).toBe(
+      "Diagram: Flow\nSource: spec/a.png\nFrames:\n- Cart\nNodes:\n- Buy\n- Paid\nConnections:\n- Buy -> Paid [OK]",
+    );
+    expect(result).toMatchObject({
+      nodeCount: 2,
+      edgeCount: 1,
+      contextHash: hashText(result.summaryText),
+    });
+    expect(
+      summarizeExcalidrawScene(
+        {
+          elements: [...elements.toReversed(), { type: "text", text: "Gone", isDeleted: true }],
+          appState: { zoom: 2, scrollX: 90 },
+        },
+        "Flow",
+        "spec/a.png",
+      ),
+    ).toEqual(result);
+    expect(summarizeExcalidrawScene(null, "Flow", "a").summaryText).toContain("(empty diagram)");
+  });
+  it("canonicalizes JSON and collects declarative names", () => {
+    const parsed = parseStatechartConfig(defaultStatechartTemplate("checkout"));
+    if (!parsed.ok) throw new Error(parsed.error);
+    expect(parsed.diagnostics).toEqual([]);
+    expect(parsed.actions).toEqual(["startLoading"]);
+    expect(parsed.guards).toEqual(["canStart"]);
+    expect(
+      parseStatechartConfig(
+        JSON.stringify(Object.fromEntries(Object.entries(parsed.config).reverse())),
+      ),
+    ).toMatchObject({ contextHash: parsed.contextHash });
+    expect(parseStatechartConfig('{"states":{}}', "checkout")).toMatchObject({
+      config: { id: "checkout" },
+      diagnostics: [{ severity: "error" }],
+    });
+  });
+  it.each([
+    "!",
+    "[]",
+    '{"context":{"__proto__":{}}}',
+    '{"constructor":1}',
+    '{"meta":{"prototype":0}}',
+    '{"always":{"guard":{"type":"fn"}}}',
+    '{"states":{"a":{"entry":[1]}}}',
+    '{"after":{"10":{"actions":[{}]}}}',
+  ])("rejects invalid config %s", (input) => {
+    expect(parseStatechartConfig(input).ok).toBe(false);
+  });
+  it("resolves nested, sibling and absolute targets and diagnoses unreachable states", () => {
+    const parsed = parseStatechartConfig(
+      JSON.stringify({
+        id: "m",
+        initial: "a",
+        states: {
+          a: {
+            initial: "x",
+            on: { NEXT: ".y" },
+            states: { x: { always: "y" }, y: { after: { 10: "#m.b" } } },
+          },
+          b: { on: { FAIL: "missing" } },
+          c: {},
+        },
+      }),
+    );
+    if (!parsed.ok) throw new Error(parsed.error);
+    expect(parsed.diagnostics.map((d) => d.message)).toEqual([
+      "Unknown transition target: missing",
+      "Unreachable state: c",
+    ]);
+    expect(parseStatechartConfig('{"initial":"oops","states":{"a":{}}}')).toMatchObject({
+      diagnostics: expect.arrayContaining([expect.objectContaining({ severity: "error" })]),
+    });
+  });
+  it("renders nested parallel regions, final states and active classes safely", () => {
+    const chart = statechartToMermaid(
+      {
+        id: "m",
+        initial: "work",
+        states: {
+          work: {
+            type: "parallel",
+            states: {
+              left: {
+                initial: "a",
+                states: {
+                  a: {
+                    on: {
+                      "GO <script> http: url( %%{ @{ --- @import": {
+                        target: "done",
+                        guard: "ready",
+                      },
+                    },
+                  },
+                  done: { type: "final" },
+                },
+              },
+              "<script>url(http:": {},
+            },
+          },
+        },
+      },
+      new Set(["work.left.a"]),
+    );
+    expect(chart).toContain('state "left" as');
+    expect(chart).toContain("\n    --\n");
+    expect(chart).toContain("--> [*]");
+    expect(chart).toContain("[ready]");
+    expect(chart).toMatch(/class s\d+ active/);
+    expect(chart).not.toMatch(/<script>|url\s*\(|http:|%%\s*\{|@\s*\{|---|@import/i);
+  });
+  const diagram: SpecArtifactDescriptor = {
+    kind: "diagram",
+    path: "diagrams/checkout.excalidraw.png",
+    name: "Checkout flow",
+    hash: "disk",
+    contextHash: "semantic",
+    sizeBytes: 1,
+    mtimeMs: 1,
+    summaryText: "Flow",
+  };
+  const machine: SpecArtifactDescriptor = {
+    ...diagram,
+    kind: "statechart",
+    path: "statecharts/checkout.machine.json",
+    name: "Checkout",
+    summaryText: "{}",
+  };
+  const files = [
+    {
+      path: "run.md",
+      hash: "a",
+      mtimeMs: 1,
+      content:
+        "# Run\n[[diagram:checkout|Checkout flow]] [[statechart:checkout|Checkout]] [[diagrams/checkout.excalidraw.png]] [[statecharts/checkout.machine.json]] [[diagram:missing]] [[DIAGRAM:checkout-flow]]",
+    },
+  ];
+  it("resolves typed aliases and paths, including ambiguous names", () => {
+    const ws = buildWorkspace(files, undefined, [diagram, machine]);
+    const links = ws.sections[0]!.links;
+    expect(links[0]).toEqual({
+      chapter: "diagram:checkout",
+      label: "Checkout flow",
+      sectionId: null,
+    });
+    expect(links.map((link) => resolveLink(ws, "run", link).kind)).toEqual([
+      "diagram",
+      "statechart",
+      "diagram",
+      "statechart",
+      "broken",
+      "diagram",
+    ]);
+    const duplicate = buildWorkspace(files, ws, [
+      diagram,
+      { ...diagram, path: "diagrams/other/checkout.png" },
+    ]);
+    expect(resolveLink(duplicate, "run", links[0]!).kind).toBe("ambiguous");
+    expect(diagramNameFromPath("diagrams/payment-flow.excalidraw.png")).toBe("Payment Flow");
+    expect(statechartNameFromPath(machine.path)).toBe("Checkout");
+  });
+  it("round trips distinct artifact references and ignores raw changes in revisions", () => {
+    const ws = buildWorkspace(files, undefined, [machine, diagram]);
+    const compile = (workspace: typeof ws) =>
+      compileContext(workspace, "run#run", "slice", { specDir: "docs/design" })!;
+    const run = compile(ws);
+    expect(run.referencedDiagramPaths).toEqual([diagram.path]);
+    expect(run.referencedStatechartPaths).toEqual([machine.path]);
+    expect(run.text).toContain('<diagram path="docs/design/diagrams/checkout.excalidraw.png"');
+    const parsed = parseCompiledContextPrompt(run.text)!;
+    const changes = (workspace: typeof ws) =>
+      diffCompiledContextBlocks(parsed.blocks, workspace, "run#run", "slice").changes;
+    expect(changes(ws)).toEqual([]);
+    const nested = buildWorkspace(files, ws, [
+      machine,
+      { ...diagram, path: "diagrams/team/diagrams/checkout.png" },
+    ]);
+    const nestedRun = compile(nested);
+    expect(
+      diffCompiledContextBlocks(
+        parseCompiledContextPrompt(nestedRun.text)!.blocks,
+        nested,
+        "run#run",
+        "slice",
+      ).changes,
+    ).toEqual([]);
+    expect(
+      compile(buildWorkspace(files, ws, [machine, { ...diagram, hash: "new" }])).revision,
+    ).toBe(run.revision);
+    const changed = buildWorkspace(files, ws, [machine, { ...diagram, contextHash: "new" }]);
+    expect(compile(changed).revision).not.toBe(run.revision);
+    expect(changes(changed)).toMatchObject([{ ref: "diagram:" + diagram.path }]);
+    expect(
+      changes(
+        buildWorkspace(files, ws, [
+          diagram,
+          { ...machine, summaryText: "changed", contextHash: "changed" },
+        ]),
+      ),
+    ).toMatchObject([{ ref: "statechart:" + machine.path }]);
   });
 });

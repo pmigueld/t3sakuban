@@ -1,4 +1,4 @@
-import { getSection, type SpecWorkspace } from "@t3tools/shared/sakuban";
+import { getSection, type SpecArtifactKind, type SpecWorkspace } from "@t3tools/shared/sakuban";
 import { useEffect, useRef } from "react";
 
 import { cn } from "~/lib/utils";
@@ -18,6 +18,7 @@ export interface SakubanDocumentViewProps {
   readonly canWrite?: boolean;
   readonly revealKey: string;
   readonly onSelectSection: (ref: string) => void;
+  readonly onOpenArtifact?: ((kind: SpecArtifactKind, path: string) => void) | undefined;
   readonly onStartEdit: (ref: string) => void;
   readonly onCancelEdit: () => void;
   readonly onSaveSection: (ref: string, title: string, body: string) => void | Promise<unknown>;
@@ -47,6 +48,7 @@ export function SakubanDocumentView({
   canWrite = false,
   revealKey,
   onSelectSection,
+  onOpenArtifact,
   onStartEdit,
   onCancelEdit,
   onSaveSection,
@@ -126,6 +128,7 @@ export function SakubanDocumentView({
                   workspace={workspace}
                   chapterKey={chapter.key}
                   onSelectSection={onSelectSection}
+                  onOpenArtifact={onOpenArtifact}
                 />
               </div>
             ) : null}
@@ -202,6 +205,7 @@ export function SakubanDocumentView({
                             workspace={workspace}
                             chapterKey={section.chapterKey}
                             onSelectSection={onSelectSection}
+                            onOpenArtifact={onOpenArtifact}
                           />
                         </h2>
                         {section.body.trim().length > 0 ? (
@@ -210,6 +214,7 @@ export function SakubanDocumentView({
                             workspace={workspace}
                             chapterKey={section.chapterKey}
                             onSelectSection={onSelectSection}
+                            onOpenArtifact={onOpenArtifact}
                           />
                         ) : null}
                       </>

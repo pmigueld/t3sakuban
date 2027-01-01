@@ -4,6 +4,7 @@ import type * as Atom from "effect/reactivity/Atom";
 
 import type { EnvironmentRegistry } from "../connection/registry.ts";
 import {
+  createAtomCommandScheduler,
   createEnvironmentRpcCommand,
   createEnvironmentRpcQueryAtomFamily,
 } from "../state/runtime.ts";
@@ -11,6 +12,20 @@ import {
 export function createSakubanEnvironmentAtoms<R, E>(
   runtime: Atom.AtomRuntime<EnvironmentRegistry | R, E>,
 ) {
+  const scheduler = createAtomCommandScheduler();
+  const fileLane = {
+    scheduler,
+    concurrency: {
+      mode: "serial",
+      key: ({
+        environmentId,
+        input,
+      }: {
+        environmentId: string;
+        input: { projectId: string; path: string };
+      }) => `${environmentId}:${input.projectId}:${input.path}`,
+    },
+  } as const;
   return {
     workspaceQuery: createEnvironmentRpcQueryAtomFamily(runtime, {
       label: "environment-data:sakuban:workspace",
@@ -48,17 +63,45 @@ export function createSakubanEnvironmentAtoms<R, E>(
       staleTimeMs: 5_000,
       idleTtlMs: 60_000,
     }),
+    readStatechartQuery: createEnvironmentRpcQueryAtomFamily(runtime, {
+      label: "environment-data:sakuban:read-statechart",
+      tag: WS_METHODS.sakubanReadStatechart,
+      staleTimeMs: 3_000,
+      idleTtlMs: 60_000,
+    }),
     writeChapter: createEnvironmentRpcCommand(runtime, {
+      ...fileLane,
       label: "environment-data:sakuban:write-chapter",
       tag: WS_METHODS.sakubanWriteChapter,
     }),
     deleteChapter: createEnvironmentRpcCommand(runtime, {
+      ...fileLane,
       label: "environment-data:sakuban:delete-chapter",
       tag: WS_METHODS.sakubanDeleteChapter,
     }),
     renameChapter: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:sakuban:rename-chapter",
       tag: WS_METHODS.sakubanRenameChapter,
+      scheduler,
+      concurrency: {
+        mode: "serial",
+        key: ({ environmentId, input }) => `${environmentId}:${input.projectId}`,
+      },
+    }),
+    writeDiagram: createEnvironmentRpcCommand(runtime, {
+      ...fileLane,
+      label: "environment-data:sakuban:write-diagram",
+      tag: WS_METHODS.sakubanWriteDiagram,
+    }),
+    writeStatechart: createEnvironmentRpcCommand(runtime, {
+      ...fileLane,
+      label: "environment-data:sakuban:write-statechart",
+      tag: WS_METHODS.sakubanWriteStatechart,
+    }),
+    deleteArtifact: createEnvironmentRpcCommand(runtime, {
+      ...fileLane,
+      label: "environment-data:sakuban:delete-artifact",
+      tag: WS_METHODS.sakubanDeleteArtifact,
     }),
     prepareLaunch: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:sakuban:prepare-launch",

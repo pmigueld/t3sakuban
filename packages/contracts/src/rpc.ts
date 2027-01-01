@@ -549,6 +549,8 @@ import {
   SakubanCheckpointResult,
   SakubanCompileContextInput,
   SakubanCompileContextResult,
+  SakubanDeleteArtifactInput,
+  SakubanDeleteArtifactResult,
   SakubanDeleteChapterInput,
   SakubanDeleteChapterResult,
   SakubanGetSectionHistoryInput,
@@ -559,6 +561,8 @@ import {
   SakubanOperationError,
   SakubanPrepareLaunchInput,
   SakubanPrepareLaunchResult,
+  SakubanReadStatechartInput,
+  SakubanReadStatechartResult,
   SakubanRenameChapterInput,
   SakubanRenameChapterResult,
   SakubanSectionHistoryResult,
@@ -568,6 +572,10 @@ import {
   SakubanWorkspaceSnapshot,
   SakubanWriteChapterInput,
   SakubanWriteChapterResult,
+  SakubanWriteDiagramInput,
+  SakubanWriteDiagramResult,
+  SakubanWriteStatechartInput,
+  SakubanWriteStatechartResult,
 } from "./sakuban.ts";
 
 export const WS_METHODS = {
@@ -589,6 +597,10 @@ export const WS_METHODS = {
   sakubanGetThreadTelemetry: "sakuban.getThreadTelemetry",
   sakubanGetSectionHistory: "sakuban.getSectionHistory",
   sakubanCheckpoint: "sakuban.checkpoint",
+  sakubanWriteDiagram: "sakuban.writeDiagram",
+  sakubanReadStatechart: "sakuban.readStatechart",
+  sakubanWriteStatechart: "sakuban.writeStatechart",
+  sakubanDeleteArtifact: "sakuban.deleteArtifact",
   projectsEnsureScratch: "projects.ensureScratch",
   projectsCreateNew: "projects.createNew",
   projectsCreateFromThread: "projects.createFromThread",
@@ -1975,6 +1987,30 @@ const WsSakubanGetSectionHistoryRpc = Rpc.make(WS_METHODS.sakubanGetSectionHisto
   error: Schema.Union([SakubanOperationError, EnvironmentAuthorizationError]),
 });
 
+const WsSakubanWriteDiagramRpc = Rpc.make(WS_METHODS.sakubanWriteDiagram, {
+  payload: SakubanWriteDiagramInput,
+  success: SakubanWriteDiagramResult,
+  error: Schema.Union([SakubanOperationError, EnvironmentAuthorizationError]),
+});
+
+const WsSakubanReadStatechartRpc = Rpc.make(WS_METHODS.sakubanReadStatechart, {
+  payload: SakubanReadStatechartInput,
+  success: SakubanReadStatechartResult,
+  error: Schema.Union([SakubanOperationError, EnvironmentAuthorizationError]),
+});
+
+const WsSakubanWriteStatechartRpc = Rpc.make(WS_METHODS.sakubanWriteStatechart, {
+  payload: SakubanWriteStatechartInput,
+  success: SakubanWriteStatechartResult,
+  error: Schema.Union([SakubanOperationError, EnvironmentAuthorizationError]),
+});
+
+const WsSakubanDeleteArtifactRpc = Rpc.make(WS_METHODS.sakubanDeleteArtifact, {
+  payload: SakubanDeleteArtifactInput,
+  success: SakubanDeleteArtifactResult,
+  error: Schema.Union([SakubanOperationError, EnvironmentAuthorizationError]),
+});
+
 const WsSakubanCheckpointRpc = Rpc.make(WS_METHODS.sakubanCheckpoint, {
   payload: SakubanCheckpointInput,
   success: SakubanCheckpointResult,
@@ -3107,6 +3143,10 @@ export const WsRpcGroup = RpcGroup.make(
   WsSakubanGetThreadTelemetryRpc,
   WsSakubanGetSectionHistoryRpc,
   WsSakubanCheckpointRpc,
+  WsSakubanWriteDiagramRpc,
+  WsSakubanReadStatechartRpc,
+  WsSakubanWriteStatechartRpc,
+  WsSakubanDeleteArtifactRpc,
   WsShellOpenInEditorRpc,
   WsFilesystemBrowseRpc,
   WsWorkspaceListFoldersRpc,

@@ -43,6 +43,11 @@ const SakubanSectionsTool = Tool.make("t3_sakuban_sections", {
     projectId: ProjectId,
     specDir: Schema.String,
     chapters: Schema.Array(SakubanChapterSummary),
+    artifacts: Schema.optional(
+      Schema.Array(
+        Schema.Struct({ kind: Schema.String, path: Schema.String, name: Schema.String }),
+      ),
+    ),
   }),
 })
   .annotate(Tool.Readonly, true)

@@ -14,6 +14,7 @@ import {
   resolveStoredRef,
   type RunScope,
   type Section,
+  type SpecArtifactKind,
 } from "@t3tools/shared/sakuban";
 import { useBlocker, useNavigate, useParams, useSearch } from "@tanstack/react-router";
 import { T, Var, useGT } from "gt-react";
@@ -23,6 +24,8 @@ import {
   FileTextIcon,
   FolderTreeIcon,
   GitBranchIcon,
+  GitForkIcon,
+  ShapesIcon,
   PlusIcon,
   Redo2Icon,
   SettingsIcon,
@@ -69,10 +72,14 @@ import { SakubanCheckoutPicker } from "./SakubanCheckoutPicker";
 import { SakubanColumnsCanvas } from "./SakubanColumnsCanvas";
 import { SakubanCompareView } from "./SakubanCompareView";
 import {
+  SakubanDiagramPreviewPanel,
+  SakubanStatechartPreviewPanel,
   SakubanHistoryPanel,
   SakubanProposalsPanel,
   SakubanSpecChangePanel,
 } from "./SakubanDialogs";
+import { SakubanDiagramsView } from "./SakubanDiagramsView";
+import { SakubanStatechartsView } from "./SakubanStatechartsView";
 import { SakubanDocumentView } from "./SakubanDocumentView";
 import { SakubanEmptySpecCard } from "./SakubanEmptySpecCard";
 import { isEditableTarget } from "./sakubanKeys";
@@ -84,8 +91,10 @@ import { useSakubanLaunch } from "./useSakubanLaunch";
 import { useSakubanWorkspace } from "./useSakubanWorkspace";
 
 type SakubanPageView = "overview" | "board";
-type SakubanBoardMode = "columns" | "document" | "compare";
+type SakubanBoardMode = "columns" | "document" | "diagrams" | "statecharts" | "compare";
 type SakubanAuxPanelState =
+  | { readonly kind: "diagram-preview"; readonly scopeKey: string; readonly path: string }
+  | { readonly kind: "statechart-preview"; readonly scopeKey: string; readonly path: string }
   | { readonly kind: "run"; readonly scopeKey: string }
   | { readonly kind: "spec-diff"; readonly scopeKey: string; readonly threadId: ThreadId }
   | { readonly kind: "proposals"; readonly scopeKey: string; readonly threadId: ThreadId }
@@ -174,7 +183,24 @@ export function ProjectOverviewPage() {
 
   const controller = useSakubanWorkspace({ environmentId, projectId });
   const workspace = controller.workspace;
-  const { launch, launching } = useSakubanLaunch({ environmentId, projectId });
+  const activeTabFlushRef = useRef<(() => Promise<boolean>) | null>(null);
+  const registerTabFlush = useStableCallback((flush: (() => Promise<boolean>) | null) => {
+    activeTabFlushRef.current = flush;
+  });
+  const flushTab = async () => activeTabFlushRef.current?.() ?? true;
+  const { launch, launching } = useSakubanLaunch({
+    environmentId,
+    projectId,
+    beforeLaunch: flushTab,
+  });
+  const [returnTarget, setReturnTarget] = useState<{
+    scopeKey: string;
+    mode: "columns" | "document";
+    section: string;
+  } | null>(null);
+  const returnToSectionRef = returnTarget?.scopeKey === scopeKey ? returnTarget.section : null;
+  const diagramCount = controller.artifacts.filter((item) => item.kind === "diagram").length;
+  const statechartCount = controller.artifacts.length - diagramCount;
 
   const workspaceMetaQuery = useEnvironmentQuery(
     environmentId !== null && projectId !== null
@@ -187,6 +213,18 @@ export function ProjectOverviewPage() {
     search.view ?? (search.section || search.mode ? "board" : "overview");
   const boardMode: SakubanBoardMode = search.mode ?? "columns";
 
+  const isSectionMode = boardMode === "columns" || boardMode === "document";
+  const ArtifactView =
+    boardMode === "diagrams"
+      ? SakubanDiagramsView
+      : boardMode === "statecharts"
+        ? SakubanStatechartsView
+        : null;
+  const artifactCommand =
+    boardMode === "diagrams" ? sakubanEnvironment.writeDiagram : sakubanEnvironment.writeStatechart;
+  const canWriteArtifact = useAtomValue(
+    environmentId && ArtifactView ? artifactCommand.permissionAtom(environmentId) : FALSE_ATOM,
+  );
   const urlRef = search.section ?? null;
 
   const [localSelection, setLocalSelection] = useState<{
@@ -354,6 +392,7 @@ export function ProjectOverviewPage() {
       mode: SakubanBoardMode | undefined;
       env: string | undefined;
       project: string | undefined;
+      artifact: string | undefined;
       section: string | undefined;
     }>,
     options?: { replace?: boolean },
@@ -440,22 +479,47 @@ export function ProjectOverviewPage() {
     }
   };
 
-  const handleSwitchView = (nextView: SakubanPageView) => {
+  const handleSwitchView = async (nextView: SakubanPageView) => {
+    if (nextView === activeView || !(await flushTab())) return;
+    setReturnTarget(null);
     guardDirty(() => {
       closeAuxPanel();
       if (nextView === "overview") {
-        updateSearch({ view: "overview", mode: undefined });
+        updateSearch({ view: "overview", mode: undefined, artifact: undefined });
       } else {
         updateSearch({ view: "board" });
       }
     });
   };
 
-  const handleSwitchBoardMode = (nextMode: SakubanBoardMode) => {
+  const handleSwitchBoardMode = async (nextMode: SakubanBoardMode, artifact?: string) => {
+    if (nextMode === boardMode || !(await flushTab())) return;
     guardDirty(() => {
       closeAuxPanel();
-      updateSearch({ view: "board", mode: nextMode }, { replace: true });
+      setReturnTarget(
+        artifact && effectiveSelectedRef && isSectionMode
+          ? { scopeKey, section: effectiveSelectedRef, mode: boardMode }
+          : null,
+      );
+      updateSearch({ view: "board", mode: nextMode, artifact }, { replace: true });
     });
+  };
+
+  const handleOpenArtifact = (kind: SpecArtifactKind, path: string) => {
+    setAuxPanelState({
+      kind: kind === "diagram" ? "diagram-preview" : "statechart-preview",
+      scopeKey,
+      path,
+    });
+  };
+
+  const handleNavigateToSection = async (section: string) => {
+    if (!(await flushTab())) return;
+    const mode = returnTarget?.scopeKey === scopeKey ? returnTarget.mode : "columns";
+    setReturnTarget(null);
+    closeAuxPanel();
+    applySelectSection(section);
+    updateSearch({ view: "board", mode, section, artifact: undefined }, { replace: true });
   };
 
   const applySelectSection = (ref: string) => {
@@ -575,10 +639,12 @@ export function ProjectOverviewPage() {
     });
   };
 
-  const handleSelectCheckout = (nextEnv: EnvironmentId, nextProject: ProjectId) => {
+  const handleSelectCheckout = async (nextEnv: EnvironmentId, nextProject: ProjectId) => {
+    if (!(await flushTab())) return;
     guardDirty(() => {
       closeAuxPanel();
-      updateSearch({ env: nextEnv, project: nextProject });
+      setReturnTarget(null);
+      updateSearch({ env: nextEnv, project: nextProject, artifact: undefined });
     });
   };
 
@@ -732,6 +798,7 @@ export function ProjectOverviewPage() {
       auxPanelAriaLabel = gt`Spec proposals`;
       auxPanelContent = (
         <SakubanProposalsPanel
+          artifacts={controller.artifacts}
           environmentId={environmentId}
           section={selectedSection}
           threads={selectedActiveThreads}
@@ -739,6 +806,39 @@ export function ProjectOverviewPage() {
           onSelectThread={handleOpenProposals}
           currentFiles={controller.files}
           onApplied={controller.refresh}
+          onClose={closeAuxPanel}
+        />
+      );
+    } else if (activeAuxPanel.kind === "diagram-preview" && activeProject && environmentId) {
+      const artifact = workspace?.artifactByPath.get(activeAuxPanel.path);
+      if (artifact?.kind === "diagram") {
+        auxPanelAriaLabel = gt`Diagram preview`;
+        auxPanelContent = (
+          <SakubanDiagramPreviewPanel
+            environmentId={environmentId}
+            workspaceRoot={activeProject.workspaceRoot}
+            specDir={controller.specDir ?? "spec"}
+            artifact={artifact}
+            onEditInDiagrams={(path: string) => void handleSwitchBoardMode("diagrams", path)}
+            onClose={closeAuxPanel}
+          />
+        );
+      }
+    } else if (
+      activeAuxPanel.kind === "statechart-preview" &&
+      activeProject &&
+      environmentId &&
+      projectId
+    ) {
+      auxPanelAriaLabel = gt`Statechart preview`;
+      auxPanelContent = (
+        <SakubanStatechartPreviewPanel
+          environmentId={environmentId}
+          projectId={projectId}
+          workspaceRoot={activeProject.workspaceRoot}
+          specDir={controller.specDir ?? "spec"}
+          artifactPath={activeAuxPanel.path}
+          onOpenInStatecharts={(path: string) => void handleSwitchBoardMode("statecharts", path)}
           onClose={closeAuxPanel}
         />
       );
@@ -771,7 +871,7 @@ export function ProjectOverviewPage() {
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- binds board-level R (Run), Escape, and Cmd+Z / Cmd+Shift+Z keyboard shortcuts
   useEffect(() => {
-    const onBoard = activeView === "board" && boardMode !== "compare";
+    const onBoard = activeView === "board" && (boardMode === "columns" || boardMode === "document");
     if (!onBoard && !hasAuxPanel) return;
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.defaultPrevented) return;
@@ -961,21 +1061,10 @@ export function ProjectOverviewPage() {
                 <T>Retry</T>
               </Button>
             </div>
-          ) : !workspace || workspace.chapters.length === 0 ? (
-            <SakubanEmptySpecCard
-              specDir={controller.specDir}
-              saving={controller.saving}
-              canWrite={canWrite}
-              onCreateFirstChapter={async (title, body) => {
-                if (!canWrite) return;
-                const ref = await controller.createFirstChapter(title, body);
-                if (ref && isOnBoardRef.current) handleSelectSection(ref);
-              }}
-            />
-          ) : (
+          ) : !workspace ? null : (
             <>
-              <div className="flex shrink-0 flex-wrap items-center justify-between gap-x-3 gap-y-1.5 border-b border-border/60 bg-background/80 px-4 py-1.5 @3xl:grid @3xl:grid-cols-[1fr_auto_1fr]">
-                <div className="flex items-center gap-2">
+              <div className="flex shrink-0 flex-wrap items-center justify-between gap-x-3 gap-y-1.5 border-b border-border/60 bg-background/80 px-4 py-1.5">
+                <div className="flex min-w-0 items-center gap-2 overflow-x-auto">
                   {boardMode === "compare" ? (
                     <Button
                       size="xs"
@@ -987,52 +1076,58 @@ export function ProjectOverviewPage() {
                     </Button>
                   ) : (
                     <>
-                      <SharedTooltipTrigger
-                        render={
-                          <Button
-                            size="icon-xs"
-                            variant={showSpecBrowser ? "secondary" : "ghost"}
-                            aria-pressed={showSpecBrowser}
-                            aria-label={showSpecBrowser ? gt`Hide spec files` : gt`Show spec files`}
-                            onClick={toggleSpecBrowser}
-                          />
-                        }
-                        label={showSpecBrowser ? gt`Hide spec files` : gt`Show spec files`}
-                      >
-                        <FolderTreeIcon />
-                      </SharedTooltipTrigger>
+                      {isSectionMode && workspace.chapters.length > 0 ? (
+                        <SharedTooltipTrigger
+                          render={
+                            <Button
+                              size="icon-xs"
+                              variant={showSpecBrowser ? "secondary" : "ghost"}
+                              aria-pressed={showSpecBrowser}
+                              aria-label={
+                                showSpecBrowser ? gt`Hide spec files` : gt`Show spec files`
+                              }
+                              onClick={toggleSpecBrowser}
+                            />
+                          }
+                          label={showSpecBrowser ? gt`Hide spec files` : gt`Show spec files`}
+                        >
+                          <FolderTreeIcon />
+                        </SharedTooltipTrigger>
+                      ) : null}
                       <div className="inline-flex items-center rounded-md border border-border/70 bg-muted/40 p-0.5 text-xs">
-                        <button
-                          type="button"
-                          onClick={() => handleSwitchBoardMode("columns")}
-                          className={`inline-flex items-center gap-1 rounded px-2 py-0.5 font-medium transition-colors focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring ${
-                            boardMode === "columns"
-                              ? "bg-background text-foreground shadow-xs"
-                              : "text-muted-foreground hover:text-foreground"
-                          }`}
-                        >
-                          <Columns3Icon className="size-3.5" />
-                          <T>Columns</T>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => handleSwitchBoardMode("document")}
-                          className={`inline-flex items-center gap-1 rounded px-2 py-0.5 font-medium transition-colors focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring ${
-                            boardMode === "document"
-                              ? "bg-background text-foreground shadow-xs"
-                              : "text-muted-foreground hover:text-foreground"
-                          }`}
-                        >
-                          <FileTextIcon className="size-3.5" />
-                          <T>Document</T>
-                        </button>
+                        {(
+                          [
+                            ["columns", Columns3Icon, gt`Columns`, 0],
+                            ["document", FileTextIcon, gt`Document`, 0],
+                            ["diagrams", ShapesIcon, gt`Diagrams`, diagramCount],
+                            ["statecharts", GitForkIcon, gt`Statecharts`, statechartCount],
+                          ] as const
+                        ).map(([mode, Icon, label, count]) => (
+                          <button
+                            key={mode}
+                            type="button"
+                            aria-pressed={boardMode === mode}
+                            onClick={() => void handleSwitchBoardMode(mode)}
+                            className={`inline-flex items-center gap-1 rounded px-2 py-0.5 font-medium transition-colors focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring ${
+                              boardMode === mode
+                                ? "bg-background text-foreground shadow-xs"
+                                : "text-muted-foreground hover:text-foreground"
+                            }`}
+                          >
+                            <Icon className="size-3.5" />
+                            {label}
+                            {count > 0 ? (
+                              <span className="text-3xs tabular-nums opacity-65">{count}</span>
+                            ) : null}
+                          </button>
+                        ))}
                       </div>
                     </>
                   )}
                 </div>
 
                 <div className="flex min-w-0 items-center justify-center gap-1.5">
-                  {boardMode !== "compare" ? (
+                  {isSectionMode && workspace.chapters.length > 0 ? (
                     <>
                       <SakubanSearchInput
                         workspace={workspace}
@@ -1096,7 +1191,38 @@ export function ProjectOverviewPage() {
                 </div>
               </div>
 
-              {boardMode === "compare" && selectedSection && environmentId && projectId ? (
+              {ArtifactView && environmentId && projectId ? (
+                <div className="min-h-0 flex-1 overflow-hidden">
+                  <ArtifactView
+                    key={scopeKey}
+                    environmentId={environmentId}
+                    projectId={projectId}
+                    workspaceRoot={activeProject.workspaceRoot}
+                    specDir={controller.specDir ?? "spec"}
+                    workspace={workspace}
+                    selectedPath={search.artifact ?? null}
+                    returnToSectionRef={returnToSectionRef}
+                    canWrite={canWriteArtifact}
+                    onSelectPath={(path) =>
+                      updateSearch({ artifact: path ?? undefined }, { replace: true })
+                    }
+                    onNavigateToSection={handleNavigateToSection}
+                    onWorkspaceMutated={controller.refresh}
+                    onRegisterFlush={registerTabFlush}
+                  />
+                </div>
+              ) : workspace.chapters.length === 0 ? (
+                <SakubanEmptySpecCard
+                  specDir={controller.specDir}
+                  saving={controller.saving}
+                  canWrite={canWrite}
+                  onCreateFirstChapter={async (title, body) => {
+                    if (!canWrite) return;
+                    const ref = await controller.createFirstChapter(title, body);
+                    if (ref && isOnBoardRef.current) handleSelectSection(ref);
+                  }}
+                />
+              ) : boardMode === "compare" && selectedSection && environmentId && projectId ? (
                 <div className="min-h-0 flex-1 overflow-hidden">
                   <SakubanCompareView
                     environmentId={environmentId}
@@ -1113,7 +1239,7 @@ export function ProjectOverviewPage() {
                 </div>
               ) : (
                 <div className="flex min-h-0 flex-1 overflow-hidden">
-                  {showSpecBrowser && environmentId !== null ? (
+                  {isSectionMode && showSpecBrowser && environmentId !== null ? (
                     <SakubanSpecBrowser
                       environmentId={environmentId}
                       workspaceRoot={activeProject.workspaceRoot}
@@ -1133,6 +1259,7 @@ export function ProjectOverviewPage() {
                   <div className="relative min-w-0 flex-1 overflow-hidden">
                     {boardMode === "document" ? (
                       <SakubanDocumentView
+                        onOpenArtifact={handleOpenArtifact}
                         workspace={workspace}
                         selectedRef={effectiveSelectedRef}
                         selectedChapterKey={selectedChapterKey}
@@ -1149,6 +1276,7 @@ export function ProjectOverviewPage() {
                       />
                     ) : (
                       <SakubanColumnsCanvas
+                        onOpenArtifact={handleOpenArtifact}
                         workspace={workspace}
                         selectedRef={effectiveSelectedRef}
                         editingRef={editingRef}
