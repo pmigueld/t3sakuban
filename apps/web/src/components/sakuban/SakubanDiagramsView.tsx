@@ -99,26 +99,34 @@ export function SakubanDiagramsView(props: SakubanDiagramsViewProps) {
   const [dismissed, setDismissed] = useState<{
     readonly scope: string;
     readonly path: string;
+    readonly hash: string | null;
   } | null>(null);
   if (
     dismissed !== null &&
-    (dismissed.scope !== scope || !allDiagrams.some((item) => item.path === dismissed.path))
+    (dismissed.scope !== scope ||
+      !allDiagrams.some((item) => item.path === dismissed.path && item.hash === dismissed.hash))
   ) {
     setDismissed(null);
   }
   const diagrams =
     dismissed?.scope === scope
-      ? allDiagrams.filter((item) => item.path !== dismissed.path)
+      ? allDiagrams.filter(
+          (item) => !(item.path === dismissed.path && item.hash === dismissed.hash),
+        )
       : allDiagrams;
-  const effectiveSelectedPath =
-    dismissed?.scope === scope && props.selectedPath === dismissed.path ? null : props.selectedPath;
   const [pinned, setPinned] = useState<{
     readonly scope: string;
     readonly path: string | null;
   } | null>(() => {
-    const initial = effectiveSelectedPath ?? diagrams[0]?.path ?? null;
+    const initial = props.selectedPath ?? diagrams[0]?.path ?? null;
     return initial ? { scope, path: initial } : null;
   });
+  const effectiveSelectedPath =
+    dismissed?.scope === scope &&
+    props.selectedPath === dismissed.path &&
+    pinned?.path !== props.selectedPath
+      ? null
+      : props.selectedPath;
   if (
     effectiveSelectedPath === null &&
     (pinned === null || pinned.scope !== scope) &&
@@ -128,11 +136,12 @@ export function SakubanDiagramsView(props: SakubanDiagramsViewProps) {
   }
   const path =
     effectiveSelectedPath ?? (pinned?.scope === scope ? pinned.path : (diagrams[0]?.path ?? null));
-  const handleSelectPath = (nextPath: string | null, deletedPath?: string) => {
-    if (deletedPath) {
-      setDismissed({ scope, path: deletedPath });
-    } else if (nextPath && dismissed?.scope === scope && dismissed.path === nextPath) {
-      setDismissed(null);
+  const handleSelectPath = (
+    nextPath: string | null,
+    deleted?: { readonly path: string; readonly hash: string | null },
+  ) => {
+    if (deleted) {
+      setDismissed({ scope, path: deleted.path, hash: deleted.hash });
     }
     setPinned({ scope, path: nextPath });
     props.onSelectPath(nextPath);
@@ -171,7 +180,10 @@ function DiagramSession({
   onRegisterDiscard,
   onDirtyChange,
 }: Omit<SakubanDiagramsViewProps, "onSelectPath"> & {
-  onSelectPath: (path: string | null, deletedPath?: string) => void;
+  onSelectPath: (
+    path: string | null,
+    deleted?: { readonly path: string; readonly hash: string | null },
+  ) => void;
   path: string | null;
   diagrams: ReturnType<typeof listSpecArtifactsByKind>;
 }) {
@@ -422,7 +434,10 @@ function DiagramSession({
     controller.dispatch({ type: "DISCARD" });
     onDirtyChange?.(false);
     setDeleting(false);
-    onSelectPath(diagrams.find((item) => item.path !== path)?.path ?? null, path);
+    onSelectPath(diagrams.find((item) => item.path !== path)?.path ?? null, {
+      path,
+      hash: active?.hash ?? null,
+    });
   }
   const key = `${environmentId}:${projectId}:${path}:${source.nonce}`;
   const items =
