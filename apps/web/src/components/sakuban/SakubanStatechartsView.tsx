@@ -1,4 +1,7 @@
 import { useAtomValue } from "@effect/atom-react";
+import { normalizeLineBreaks, type FileContents } from "@pierre/diffs";
+import { Editor, type EditorFactory } from "@pierre/diffs/edit";
+import { EditProvider, File, Virtualizer } from "@pierre/diffs/react";
 import {
   SpecSaveController,
   findArtifactBacklinks,
@@ -45,11 +48,16 @@ import { openInEditorMenuLabel } from "../../editorLabels";
 import { useOpenInPreferredEditor, usePreferredEditor } from "../../editorPreferences";
 import { useCopyToClipboard } from "../../hooks/useCopyToClipboard";
 import { useStableCallback } from "../../hooks/useStableCallback";
+import { useTheme } from "../../hooks/useTheme";
+import { useDiffThemeName } from "../../lib/diffRendering";
+import { PREFERRED_HIGHLIGHTER } from "../../lib/syntaxHighlighting";
 import { useOwnerWindow } from "../../lib/ownerWindow";
 import { useEnvironmentQuery } from "../../state/query";
 import { sakubanEnvironment } from "../../state/sakuban";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
+import { DiffWorkerPoolProvider } from "../DiffWorkerPoolProvider";
+import { useEditableAfterHighlight } from "../files/useEditableAfterHighlight";
 import { joinHostPath } from "../files/filePath";
 import { Button } from "../ui/button";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
@@ -138,6 +146,81 @@ function DiagnosticRow({ diagnostic }: { readonly diagnostic: StatechartDiagnost
         {diagnostic.message}
       </span>
     </div>
+  );
+}
+
+const createStatechartEditor: EditorFactory<undefined, undefined> = (
+  editorType,
+  options,
+  editStateKey,
+) => new Editor(editorType, options, editStateKey);
+
+function statechartFileOf(path: string, contents: string, revision: number): FileContents {
+  return {
+    name: path,
+    lang: "json",
+    contents,
+    cacheKey: `sakuban-statechart:${path}:${revision}:${contents.length}`,
+  };
+}
+
+function StatechartCodeEditor({
+  path,
+  value,
+  readOnly,
+  onChange,
+}: {
+  readonly path: string;
+  readonly value: string;
+  readonly readOnly: boolean;
+  readonly onChange: (next: string) => void;
+}) {
+  const { resolvedTheme } = useTheme();
+  const diffThemeName = useDiffThemeName(resolvedTheme);
+  const [revision, setRevision] = useState(0);
+  const [shown, setShown] = useState<FileContents>(() => statechartFileOf(path, value, 0));
+  const [edited, setEdited] = useState<string | null>(null);
+  if (value !== (edited ?? shown.contents)) {
+    setRevision(revision + 1);
+    setShown(statechartFileOf(path, value, revision + 1));
+    setEdited(null);
+  }
+  const normalizedBaseline = normalizeLineBreaks(shown.contents);
+  const { ready: editable, onPostRender } = useEditableAfterHighlight(shown);
+
+  return (
+    <EditProvider createEditor={createStatechartEditor}>
+      <Virtualizer
+        className="min-h-0 flex-1 overflow-auto"
+        config={{ overscrollSize: 600, intersectionObserverMargin: 1200 }}
+      >
+        <File
+          file={shown}
+          edit={editable && !readOnly}
+          onEditChange={({ file, editor }) => {
+            const atBaseline = file.contents === normalizedBaseline;
+            if (edited === null && atBaseline) {
+              // Undo after a reload or format must not autosave the previous text.
+              editor.getEditState()?.document?.clearHistory();
+              return;
+            }
+            const nextContents = atBaseline ? shown.contents : file.contents;
+            if (nextContents === (edited ?? shown.contents)) return;
+            setEdited(nextContents);
+            onChange(nextContents);
+          }}
+          options={{
+            disableFileHeader: true,
+            overflow: "scroll",
+            theme: diffThemeName,
+            preferredHighlighter: PREFERRED_HIGHLIGHTER,
+            themeType: resolvedTheme,
+            onPostRender: (_container, instance, phase) => onPostRender(instance.file, phase),
+          }}
+          className="min-h-full"
+        />
+      </Virtualizer>
+    </EditProvider>
   );
 }
 
@@ -528,17 +611,19 @@ function StatechartEditorPane({
       ) : (
         <div className="grid min-h-0 flex-1 grid-cols-1 grid-rows-2 divide-y divide-border/60 overflow-hidden @[48rem]:grid-cols-2 @[48rem]:grid-rows-1 @[48rem]:divide-x @[48rem]:divide-y-0">
           <div className="flex min-h-0 flex-col overflow-hidden">
-            <textarea
-              value={draftText}
-              readOnly={!canWrite}
-              spellCheck={false}
-              aria-label={gt`Statechart JSON source`}
-              onChange={(event) => {
-                if (!canWrite) return;
-                controller.edit(event.target.value);
-              }}
-              className="min-h-0 flex-1 resize-none bg-background p-4 font-mono text-xs leading-relaxed text-foreground outline-none"
-            />
+            <DiffWorkerPoolProvider>
+              <div
+                className="flex min-h-0 flex-1 flex-col overflow-hidden bg-background"
+                aria-label={gt`Statechart JSON source`}
+              >
+                <StatechartCodeEditor
+                  path={artifact.path}
+                  value={draftText}
+                  readOnly={!canWrite || isDeleting}
+                  onChange={(next) => controller.edit(next)}
+                />
+              </div>
+            </DiffWorkerPoolProvider>
 
             <div className="flex flex-col gap-1.5 border-t border-border/60 bg-muted/20 px-4 py-2.5">
               {!parsed.ok ? (

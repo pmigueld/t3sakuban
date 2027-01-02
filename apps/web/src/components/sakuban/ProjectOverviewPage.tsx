@@ -1109,6 +1109,146 @@ export function ProjectOverviewPage() {
         </div>
       </WorkspacePageHeader>
 
+      {activeProject && activeView === "board" && workspace ? (
+        <div className="flex min-h-10 shrink-0 flex-wrap items-center justify-between gap-x-3 gap-y-1.5 border-b border-border/60 bg-background px-3 py-1">
+          <div className="flex min-w-0 items-center gap-2 overflow-x-auto">
+            {boardMode === "compare" ? (
+              <Button size="xs" variant="ghost" onClick={() => handleSwitchBoardMode("columns")}>
+                <ArrowLeftIcon />
+                <T>Back to board</T>
+              </Button>
+            ) : (
+              <>
+                {showRailToggle ? (
+                  <SharedTooltipTrigger
+                    render={
+                      <Button
+                        size="icon-xs"
+                        variant={showSpecBrowser ? "secondary" : "ghost"}
+                        aria-pressed={showSpecBrowser}
+                        aria-label={railToggleLabel}
+                        onClick={toggleSpecBrowser}
+                      />
+                    }
+                    label={railToggleLabel}
+                  >
+                    <FolderTreeIcon />
+                  </SharedTooltipTrigger>
+                ) : null}
+                <ToggleGroup
+                  variant="segmented"
+                  aria-label={gt`Board view`}
+                  value={[boardMode]}
+                  onValueChange={(next) => {
+                    const picked = next[0];
+                    if (
+                      picked === "columns" ||
+                      picked === "document" ||
+                      picked === "diagrams" ||
+                      picked === "statecharts"
+                    ) {
+                      void handleSwitchBoardMode(picked);
+                    }
+                  }}
+                >
+                  {(
+                    [
+                      ["columns", Columns3Icon, gt`Columns`, 0],
+                      ["document", FileTextIcon, gt`Document`, 0],
+                      ["diagrams", ShapesIcon, gt`Diagrams`, diagramCount],
+                      ["statecharts", GitForkIcon, gt`Statecharts`, statechartCount],
+                    ] as const
+                  ).map(([mode, Icon, label, count]) => (
+                    <Toggle key={mode} value={mode}>
+                      <Icon />
+                      {label}
+                      {count > 0 ? (
+                        <span className="text-3xs tabular-nums opacity-65">{count}</span>
+                      ) : null}
+                    </Toggle>
+                  ))}
+                </ToggleGroup>
+              </>
+            )}
+          </div>
+
+          <div className="flex min-w-0 items-center justify-center gap-1.5">
+            {isSectionMode && workspace.chapters.length > 0 ? (
+              <>
+                <SakubanSearchInput
+                  workspace={workspace}
+                  selectedRef={effectiveSelectedRef}
+                  onSelectSection={handleSearchSelectSection}
+                  onCloseFocus={() => setRevealKey((prev) => prev + 1)}
+                />
+                <SharedTooltipTrigger
+                  label={isMac ? gt`Undo (⌘Z)` : gt`Undo (Ctrl+Z)`}
+                  render={
+                    <Button
+                      size="icon-xs"
+                      variant="ghost"
+                      aria-label={isMac ? gt`Undo (⌘Z)` : gt`Undo (Ctrl+Z)`}
+                      disabled={!canWrite || !controller.canUndo || controller.saving}
+                      onClick={() => {
+                        void controller.undo().then((ref) => {
+                          if (ref && isOnBoardRef.current) handleSelectSection(ref);
+                        });
+                      }}
+                    />
+                  }
+                >
+                  <Undo2Icon />
+                </SharedTooltipTrigger>
+                <SharedTooltipTrigger
+                  label={isMac ? gt`Redo (⌘⇧Z)` : gt`Redo (Ctrl+Shift+Z)`}
+                  render={
+                    <Button
+                      size="icon-xs"
+                      variant="ghost"
+                      aria-label={isMac ? gt`Redo (⌘⇧Z)` : gt`Redo (Ctrl+Shift+Z)`}
+                      disabled={!canWrite || !controller.canRedo || controller.saving}
+                      onClick={() => {
+                        void controller.redo().then((ref) => {
+                          if (ref && isOnBoardRef.current) handleSelectSection(ref);
+                        });
+                      }}
+                    />
+                  }
+                >
+                  <Redo2Icon />
+                </SharedTooltipTrigger>
+              </>
+            ) : null}
+          </div>
+
+          <div className="flex items-center justify-end">
+            {gitBranch || controller.dirtySpecFiles.length > 0 ? (
+              <SharedTooltipTrigger
+                label={gt`Open spec history`}
+                render={<Button size="xs" variant="outline" onClick={handleOpenHistory} />}
+              >
+                <span className="sr-only">
+                  <T>Open spec history</T>{" "}
+                </span>
+                {gitBranch ? (
+                  <>
+                    <GitBranchIcon />
+                    <span dir="ltr" className="max-w-36 truncate font-mono">
+                      {gitBranch}
+                    </span>
+                  </>
+                ) : null}
+                {controller.dirtySpecFiles.length > 0 ? (
+                  <Badge size="sm" variant="warning">
+                    +<Var>{controller.dirtySpecFiles.length}</Var>
+                  </Badge>
+                ) : null}
+              </SharedTooltipTrigger>
+            ) : null}
+          </div>
+        </div>
+      ) : null}
+
       <div className="relative flex min-h-0 flex-1 overflow-hidden">
         <div
           className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden @container"
@@ -1169,148 +1309,6 @@ export function ProjectOverviewPage() {
             </Empty>
           ) : !workspace ? null : (
             <>
-              <div className="flex min-h-10 shrink-0 flex-wrap items-center justify-between gap-x-3 gap-y-1.5 border-b border-border/60 bg-background px-3 py-1">
-                <div className="flex min-w-0 items-center gap-2 overflow-x-auto">
-                  {boardMode === "compare" ? (
-                    <Button
-                      size="xs"
-                      variant="ghost"
-                      onClick={() => handleSwitchBoardMode("columns")}
-                    >
-                      <ArrowLeftIcon />
-                      <T>Back to board</T>
-                    </Button>
-                  ) : (
-                    <>
-                      {showRailToggle ? (
-                        <SharedTooltipTrigger
-                          render={
-                            <Button
-                              size="icon-xs"
-                              variant={showSpecBrowser ? "secondary" : "ghost"}
-                              aria-pressed={showSpecBrowser}
-                              aria-label={railToggleLabel}
-                              onClick={toggleSpecBrowser}
-                            />
-                          }
-                          label={railToggleLabel}
-                        >
-                          <FolderTreeIcon />
-                        </SharedTooltipTrigger>
-                      ) : null}
-                      <ToggleGroup
-                        variant="segmented"
-                        aria-label={gt`Board view`}
-                        value={[boardMode]}
-                        onValueChange={(next) => {
-                          const picked = next[0];
-                          if (
-                            picked === "columns" ||
-                            picked === "document" ||
-                            picked === "diagrams" ||
-                            picked === "statecharts"
-                          ) {
-                            void handleSwitchBoardMode(picked);
-                          }
-                        }}
-                      >
-                        {(
-                          [
-                            ["columns", Columns3Icon, gt`Columns`, 0],
-                            ["document", FileTextIcon, gt`Document`, 0],
-                            ["diagrams", ShapesIcon, gt`Diagrams`, diagramCount],
-                            ["statecharts", GitForkIcon, gt`Statecharts`, statechartCount],
-                          ] as const
-                        ).map(([mode, Icon, label, count]) => (
-                          <Toggle key={mode} value={mode}>
-                            <Icon />
-                            {label}
-                            {count > 0 ? (
-                              <span className="text-3xs tabular-nums opacity-65">{count}</span>
-                            ) : null}
-                          </Toggle>
-                        ))}
-                      </ToggleGroup>
-                    </>
-                  )}
-                </div>
-
-                <div className="flex min-w-0 items-center justify-center gap-1.5">
-                  {isSectionMode && workspace.chapters.length > 0 ? (
-                    <>
-                      <SakubanSearchInput
-                        workspace={workspace}
-                        selectedRef={effectiveSelectedRef}
-                        onSelectSection={handleSearchSelectSection}
-                        onCloseFocus={() => setRevealKey((prev) => prev + 1)}
-                      />
-                      <SharedTooltipTrigger
-                        label={isMac ? gt`Undo (⌘Z)` : gt`Undo (Ctrl+Z)`}
-                        render={
-                          <Button
-                            size="icon-xs"
-                            variant="ghost"
-                            aria-label={isMac ? gt`Undo (⌘Z)` : gt`Undo (Ctrl+Z)`}
-                            disabled={!canWrite || !controller.canUndo || controller.saving}
-                            onClick={() => {
-                              void controller.undo().then((ref) => {
-                                if (ref && isOnBoardRef.current) handleSelectSection(ref);
-                              });
-                            }}
-                          />
-                        }
-                      >
-                        <Undo2Icon />
-                      </SharedTooltipTrigger>
-                      <SharedTooltipTrigger
-                        label={isMac ? gt`Redo (⌘⇧Z)` : gt`Redo (Ctrl+Shift+Z)`}
-                        render={
-                          <Button
-                            size="icon-xs"
-                            variant="ghost"
-                            aria-label={isMac ? gt`Redo (⌘⇧Z)` : gt`Redo (Ctrl+Shift+Z)`}
-                            disabled={!canWrite || !controller.canRedo || controller.saving}
-                            onClick={() => {
-                              void controller.redo().then((ref) => {
-                                if (ref && isOnBoardRef.current) handleSelectSection(ref);
-                              });
-                            }}
-                          />
-                        }
-                      >
-                        <Redo2Icon />
-                      </SharedTooltipTrigger>
-                    </>
-                  ) : null}
-                </div>
-
-                <div className="flex items-center justify-end">
-                  {gitBranch || controller.dirtySpecFiles.length > 0 ? (
-                    <SharedTooltipTrigger
-                      label={gt`Open spec history`}
-                      render={<Button size="xs" variant="outline" onClick={handleOpenHistory} />}
-                    >
-                      <span className="sr-only">
-                        <T>Open spec history</T>{" "}
-                      </span>
-                      {gitBranch ? (
-                        <>
-                          <GitBranchIcon />
-                          <span dir="ltr" className="max-w-36 truncate font-mono">
-                            {gitBranch}
-                          </span>
-                        </>
-                      ) : null}
-                      {controller.dirtySpecFiles.length > 0 ? (
-                        <Badge size="sm" variant="warning">
-                          +<Var>{controller.dirtySpecFiles.length}</Var>
-                        </Badge>
-                      ) : null}
-                    </SharedTooltipTrigger>
-                  ) : null}
-                </div>
-              </div>
-
               {ArtifactView && environmentId && projectId ? (
                 <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
                   <ArtifactView

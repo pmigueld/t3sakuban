@@ -1,20 +1,25 @@
 import {
-  statechartToMermaid,
+  buildStatechartMermaid,
   type DeclarativeStateNode,
   type DeclarativeStatechart,
+  type StatechartMermaidEdge,
 } from "@t3tools/shared/sakuban";
 import { T, useGT, Var } from "gt-react";
-import { useState } from "react";
+import { EyeIcon, Maximize2Icon, PlayIcon, RotateCcwIcon } from "lucide-react";
+import { useEffect, useRef, useState, type KeyboardEvent, type MouseEvent } from "react";
 import { createMachine, initialTransition, transition } from "xstate";
 
 import { useCopyToClipboard } from "../../hooks/useCopyToClipboard";
 import { ExpandedImageDialog } from "../chat/ExpandedImageDialog";
-import { MermaidDiagram } from "../chat/MermaidDiagram";
+import { MermaidDiagram, type MermaidSvgApi } from "../chat/MermaidDiagram";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { Checkbox } from "../ui/checkbox";
+import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { toastManager } from "../ui/toast";
+import { Toggle, ToggleGroup } from "../ui/toggle-group";
 import { SakubanInlineAlert } from "./SakubanAuxPanel";
+import "./sakubanCanvas.css";
 
 export interface SakubanStatechartSimulatorProps {
   readonly config: DeclarativeStatechart;
@@ -135,12 +140,109 @@ export function stepSimulationSnapshot(
   return { nextSnapshot, executableActions };
 }
 
+function withActiveAncestors(activeStatePaths: ReadonlySet<string>): Set<string> {
+  const paths = new Set<string>([""]);
+  for (const activePath of activeStatePaths) {
+    paths.add(activePath);
+    const parts = activePath.split(".");
+    for (let i = 1; i < parts.length; i += 1) {
+      paths.add(parts.slice(0, i).join("."));
+    }
+  }
+  return paths;
+}
+
+const SIM_EDGE_CLASSES = [
+  "sakuban-sim-edge-enabled",
+  "sakuban-sim-edge-blocked",
+  "sakuban-sim-edge-inactive",
+];
+const SIM_EDGE_ATTRIBUTES = ["data-sim-event", "role", "tabindex", "aria-label", "aria-disabled"];
+
+function clearSimulationDecoration(svg: SVGSVGElement) {
+  for (const element of svg.querySelectorAll(".pele-edge, .pele-edge-label")) {
+    element.classList.remove(...SIM_EDGE_CLASSES);
+    for (const attribute of SIM_EDGE_ATTRIBUTES) element.removeAttribute(attribute);
+  }
+  for (const title of svg.querySelectorAll("title[data-sim-title]")) title.remove();
+}
+
+// A wrapped label is split into <tspan> lines, which drops the spaces between them.
+function sameLabel(rendered: string | null | undefined, expected: string): boolean {
+  return rendered?.replace(/\s+/g, "") === expected.replace(/\s+/g, "");
+}
+
+function decorateSimulationEdges(
+  svg: SVGSVGElement,
+  edges: readonly StatechartMermaidEdge[],
+  activeStatePaths: ReadonlySet<string>,
+  guardValues: Readonly<Record<string, boolean>>,
+  labels: {
+    readonly trigger: (event: string) => string;
+    readonly blocked: (guard: string) => string;
+  },
+) {
+  const sourcePaths = withActiveAncestors(activeStatePaths);
+  const edgesById = new Map(edges.map((edge) => [`edge${edge.edgeIndex}`, edge]));
+  const labelsById = new Map(
+    [...svg.querySelectorAll('.pele-edge-label[data-id^="edge"]')].map((element) => [
+      element.getAttribute("data-id"),
+      element,
+    ]),
+  );
+
+  for (const edgeElement of svg.querySelectorAll('.pele-edge[data-id^="edge"]')) {
+    const id = edgeElement.getAttribute("data-id") ?? "";
+    const edge = edgesById.get(id);
+    const labelElement = labelsById.get(id);
+    const elements = labelElement ? [edgeElement, labelElement] : [edgeElement];
+    const mark = (className: string) => {
+      for (const element of elements) element.classList.add(className);
+    };
+
+    if (
+      !edge ||
+      edge.event === null ||
+      !labelElement ||
+      !sameLabel(labelElement.querySelector("text")?.textContent, edge.label) ||
+      !sourcePaths.has(edge.sourcePath)
+    ) {
+      mark("sakuban-sim-edge-inactive");
+      continue;
+    }
+
+    labelElement.setAttribute("role", "button");
+    if (edge.guard && !(guardValues[edge.guard] ?? true)) {
+      mark("sakuban-sim-edge-blocked");
+      labelElement.setAttribute("aria-disabled", "true");
+      const title = svg.ownerDocument.createElementNS("http://www.w3.org/2000/svg", "title");
+      title.setAttribute("data-sim-title", "");
+      title.textContent = labels.blocked(edge.guard);
+      labelElement.append(title);
+      continue;
+    }
+
+    mark("sakuban-sim-edge-enabled");
+    for (const element of elements) element.setAttribute("data-sim-event", edge.event);
+    labelElement.setAttribute("tabindex", "0");
+    labelElement.setAttribute("aria-label", labels.trigger(edge.event));
+  }
+}
+
+function simulationEventFrom(target: EventTarget): string | null {
+  return (target as Element).closest("[data-sim-event]")?.getAttribute("data-sim-event") ?? null;
+}
+
 export default function SakubanStatechartSimulator({
   config,
   guards,
   actions,
 }: SakubanStatechartSimulatorProps) {
   const gt = useGT();
+  const [chartMode, setChartMode] = useState<"inspect" | "simulate">("inspect");
+  // A new object for every drawn SVG, so the decoration effect runs again after each redraw.
+  const [svgApi, setSvgApi] = useState<MermaidSvgApi | null>(null);
+  const refocusEventRef = useRef<string | null>(null);
   const [expanded, setExpanded] = useState<string | null>(null);
   const [guardValues, setGuardValues] = useState<Record<string, boolean>>({});
   const { copyToClipboard, isCopied } = useCopyToClipboard({
@@ -192,7 +294,31 @@ export default function SakubanStatechartSimulator({
 
   const availableEvents = collectAvailableEvents(config, activeStatePaths);
 
-  const mermaidSource = statechartToMermaid(config, activeStatePaths);
+  const simulating = chartMode === "simulate";
+  const mermaid = buildStatechartMermaid(config, simulating ? activeStatePaths : undefined);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- decorates rendered Pele SVG transition labels for interactive simulation mode
+  useEffect(() => {
+    const svg = svgApi?.svg;
+    // Just after a redraw this still holds the replaced SVG; the new one follows in the next run.
+    if (!svg?.isConnected) return;
+    clearSimulationDecoration(svg);
+    if (!simulating) return;
+    decorateSimulationEdges(svg, mermaid.edges, activeStatePaths, guardValues, {
+      trigger: (event) => gt`Trigger ${event}`,
+      blocked: (guard) => gt`Blocked by guard: ${guard}`,
+    });
+
+    // A step redraws the SVG, which drops keyboard focus from the label that triggered it.
+    const refocusEvent = refocusEventRef.current;
+    refocusEventRef.current = null;
+    if (refocusEvent === null || svg.contains(svg.ownerDocument.activeElement)) return;
+    const targets = [...svg.querySelectorAll<SVGGElement>(".pele-edge-label[data-sim-event]")];
+    const target =
+      targets.find((element) => element.getAttribute("data-sim-event") === refocusEvent) ??
+      targets[0];
+    target?.focus({ preventScroll: true });
+  }, [simulating, mermaid.edges, activeStatePaths, guardValues, gt, svgApi]);
 
   if (!machineResult.ok) {
     return (
@@ -248,6 +374,22 @@ export default function SakubanStatechartSimulator({
     }
   };
 
+  const handleChartClick = (event: MouseEvent<HTMLDivElement>) => {
+    const eventName = simulationEventFrom(event.target);
+    if (eventName === null) return;
+    event.preventDefault();
+    handleTriggerEvent(eventName);
+  };
+
+  const handleChartKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (event.key !== "Enter" && event.key !== " ") return;
+    const eventName = simulationEventFrom(event.target);
+    if (eventName === null) return;
+    event.preventDefault();
+    refocusEventRef.current = eventName;
+    handleTriggerEvent(eventName);
+  };
+
   const handleReset = () => {
     setSession({
       config,
@@ -278,8 +420,62 @@ export default function SakubanStatechartSimulator({
 
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <ToggleGroup
+          variant="segmented"
+          aria-label={gt`Chart mode`}
+          value={[chartMode]}
+          onValueChange={(next) => {
+            const picked = next[0];
+            if (picked === "inspect" || picked === "simulate") setChartMode(picked);
+          }}
+        >
+          <Toggle value="inspect">
+            <EyeIcon />
+            <T>Inspect</T>
+          </Toggle>
+          <Toggle value="simulate">
+            <PlayIcon />
+            <T>Simulate</T>
+          </Toggle>
+        </ToggleGroup>
+        <div className="flex items-center gap-1.5">
+          {simulating ? (
+            <Button type="button" variant="outline" size="xs" onClick={handleReset}>
+              <RotateCcwIcon />
+              <T>Reset</T>
+            </Button>
+          ) : null}
+          <SharedTooltipTrigger
+            label={gt`Expand diagram`}
+            render={
+              <Button
+                type="button"
+                variant="ghost-muted"
+                size="icon-xs"
+                aria-label={gt`Expand diagram`}
+                onClick={() => svgApi?.expand()}
+              />
+            }
+          >
+            <Maximize2Icon />
+          </SharedTooltipTrigger>
+        </div>
+      </div>
+
       <div className="rounded-lg border border-border/60 bg-card p-4">
-        <MermaidDiagram source={mermaidSource} onExpand={setExpanded} />
+        <div
+          data-sakuban="statechart-sim"
+          onClick={simulating ? handleChartClick : undefined}
+          onKeyDown={simulating ? handleChartKeyDown : undefined}
+        >
+          <MermaidDiagram
+            source={mermaid.source}
+            onExpand={setExpanded}
+            interactive={simulating}
+            onSvgMount={setSvgApi}
+          />
+        </div>
         {expanded ? (
           <ExpandedImageDialog
             preview={{ images: [{ src: expanded, name: config.id }], index: 0 }}
@@ -288,121 +484,124 @@ export default function SakubanStatechartSimulator({
         ) : null}
       </div>
 
-      <div className="flex flex-col gap-3 rounded-lg border border-border/60 bg-card p-3">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex flex-wrap items-center gap-1.5">
-            <span className="text-xs font-medium text-muted-foreground">
-              <T>Active state</T>
-            </span>
-            {[...activeStatePaths].map((statePath) => (
-              <Badge key={statePath} variant="info" size="sm">
-                {statePath}
-              </Badge>
-            ))}
-          </div>
-          <div className="flex items-center gap-1.5">
-            <Button
-              type="button"
-              variant="outline"
-              size="xs"
-              disabled={activeSession.trace.length === 0}
-              onClick={handleCopyTrace}
-            >
-              {isCopied ? <T>Copied</T> : <T>Copy trace</T>}
-            </Button>
-            <Button type="button" variant="outline" size="xs" onClick={handleReset}>
-              <T>Reset</T>
-            </Button>
-          </div>
-        </div>
-
-        <div className="flex flex-col gap-1.5">
-          <span className="text-xs font-medium text-muted-foreground">
-            <T>Events</T>
-          </span>
-          {availableEvents.length > 0 ? (
-            <div className="flex flex-wrap gap-1.5">
-              {availableEvents.map((eventName) => (
-                <Button
-                  key={eventName}
-                  type="button"
-                  variant="secondary"
-                  size="xs"
-                  onClick={() => handleTriggerEvent(eventName)}
-                >
-                  {eventName}
-                </Button>
+      {simulating ? (
+        <div className="flex flex-col gap-3 rounded-lg border border-border/60 bg-card p-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="text-xs font-medium text-muted-foreground">
+                <T>Active state</T>
+              </span>
+              {[...activeStatePaths].map((statePath) => (
+                <Badge key={statePath} variant="info" size="sm">
+                  {statePath}
+                </Badge>
               ))}
+            </div>
+            <div className="flex items-center gap-1.5">
+              <Button
+                type="button"
+                variant="outline"
+                size="xs"
+                disabled={activeSession.trace.length === 0}
+                onClick={handleCopyTrace}
+              >
+                {isCopied ? <T>Copied</T> : <T>Copy trace</T>}
+              </Button>
+            </div>
+          </div>
+
+          <div className="flex flex-col gap-1.5">
+            <span className="text-xs font-medium text-muted-foreground">
+              <T>Events</T>
+            </span>
+            {availableEvents.length > 0 ? (
+              <div className="flex flex-wrap gap-1.5">
+                {availableEvents.map((eventName) => (
+                  <Button
+                    key={eventName}
+                    type="button"
+                    variant="secondary"
+                    size="xs"
+                    onClick={() => handleTriggerEvent(eventName)}
+                  >
+                    {eventName}
+                  </Button>
+                ))}
+              </div>
+            ) : (
+              <p className="m-0 text-xs text-muted-foreground">
+                <T>No events available in the current state.</T>
+              </p>
+            )}
+          </div>
+
+          {guards.length > 0 ? (
+            <div className="flex flex-col gap-1.5">
+              <span className="text-xs font-medium text-muted-foreground">
+                <T>Guards</T>
+              </span>
+              <div className="flex flex-wrap gap-2">
+                {guards.map((name) => {
+                  const enabled = guardValues[name] ?? true;
+                  return (
+                    <label
+                      key={name}
+                      className="inline-flex cursor-pointer items-center gap-1.5 rounded-sm border border-border bg-background px-2 py-0.5 text-xs"
+                    >
+                      <Checkbox checked={enabled} onCheckedChange={() => toggleGuard(name)} />
+                      <span className="font-mono">{name}</span>
+                    </label>
+                  );
+                })}
+              </div>
+            </div>
+          ) : null}
+
+          {activeSession.transitionError ? (
+            <SakubanInlineAlert
+              variant="error"
+              message={
+                <T>
+                  Transition error: <Var>{activeSession.transitionError}</Var>
+                </T>
+              }
+            />
+          ) : null}
+
+          {activeSession.trace.length > 0 ? (
+            <div className="flex flex-col gap-1.5">
+              <span className="text-xs font-medium text-muted-foreground">
+                <T>Transition trace</T>
+              </span>
+              <ol className="m-0 flex max-h-40 list-none flex-col gap-1 overflow-auto p-0 font-mono text-xs">
+                {activeSession.trace.map((entry) => (
+                  <li
+                    key={entry.id}
+                    className="flex flex-wrap items-center gap-1.5 rounded-sm bg-muted/40 px-2 py-1"
+                  >
+                    <span className="text-muted-foreground">{entry.from}</span>
+                    <span className="text-muted-foreground">→</span>
+                    <Badge variant="outline" size="sm">
+                      {entry.event}
+                    </Badge>
+                    <span className="text-muted-foreground">→</span>
+                    <span className="font-medium">{entry.to}</span>
+                    {entry.actions.map((action) => (
+                      <Badge key={action.key} variant="secondary" size="sm">
+                        {action.name}
+                      </Badge>
+                    ))}
+                  </li>
+                ))}
+              </ol>
             </div>
           ) : (
             <p className="m-0 text-xs text-muted-foreground">
-              <T>No events available in the current state.</T>
+              <T>Click a highlighted transition on the chart or an event below to simulate.</T>
             </p>
           )}
         </div>
-
-        {guards.length > 0 ? (
-          <div className="flex flex-col gap-1.5">
-            <span className="text-xs font-medium text-muted-foreground">
-              <T>Guards</T>
-            </span>
-            <div className="flex flex-wrap gap-2">
-              {guards.map((name) => {
-                const enabled = guardValues[name] ?? true;
-                return (
-                  <label
-                    key={name}
-                    className="inline-flex cursor-pointer items-center gap-1.5 rounded-sm border border-border bg-background px-2 py-0.5 text-xs"
-                  >
-                    <Checkbox checked={enabled} onCheckedChange={() => toggleGuard(name)} />
-                    <span className="font-mono">{name}</span>
-                  </label>
-                );
-              })}
-            </div>
-          </div>
-        ) : null}
-
-        {activeSession.transitionError ? (
-          <SakubanInlineAlert
-            variant="error"
-            message={
-              <T>
-                Transition error: <Var>{activeSession.transitionError}</Var>
-              </T>
-            }
-          />
-        ) : null}
-
-        {activeSession.trace.length > 0 ? (
-          <div className="flex flex-col gap-1.5">
-            <span className="text-xs font-medium text-muted-foreground">
-              <T>Transition trace</T>
-            </span>
-            <ol className="m-0 flex max-h-40 list-none flex-col gap-1 overflow-auto p-0 font-mono text-xs">
-              {activeSession.trace.map((entry) => (
-                <li
-                  key={entry.id}
-                  className="flex flex-wrap items-center gap-1.5 rounded-sm bg-muted/40 px-2 py-1"
-                >
-                  <span className="text-muted-foreground">{entry.from}</span>
-                  <span className="text-muted-foreground">→</span>
-                  <Badge variant="outline" size="sm">
-                    {entry.event}
-                  </Badge>
-                  <span className="text-muted-foreground">→</span>
-                  <span className="font-medium">{entry.to}</span>
-                  {entry.actions.map((action) => (
-                    <Badge key={action.key} variant="secondary" size="sm">
-                      {action.name}
-                    </Badge>
-                  ))}
-                </li>
-              ))}
-            </ol>
-          </div>
-        ) : null}
-      </div>
+      ) : null}
     </div>
   );
 }

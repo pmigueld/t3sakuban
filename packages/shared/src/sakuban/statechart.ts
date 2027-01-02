@@ -144,7 +144,13 @@ function graph(config: DeclarativeStatechart) {
   const nodes = new Map<string, DeclarativeStateNode>();
   const edges = new Map<
     string,
-    { event: string; target: string; destination: string | undefined }[]
+    {
+      rawEvent: string | null;
+      guard: string | undefined;
+      event: string;
+      target: string;
+      destination: string | undefined;
+    }[]
   >();
   function visit(path: string, node: DeclarativeStateNode) {
     nodes.set(path, node);
@@ -161,19 +167,20 @@ function graph(config: DeclarativeStatechart) {
     return join(path.slice(0, Math.max(0, path.lastIndexOf("."))), target);
   }
   for (const [path, node] of nodes) {
-    const specs: [string, TransitionSpec][] = [
-      ...Object.entries(node.on ?? {}),
-      ...Object.entries(node.after ?? {}),
-    ];
-    if (node.always !== undefined) specs.push(["always", node.always]);
+    const specs: [string, TransitionSpec, string | null][] = [];
+    for (const [event, spec] of Object.entries(node.on ?? {})) specs.push([event, spec, event]);
+    for (const [delay, spec] of Object.entries(node.after ?? {})) specs.push([delay, spec, null]);
+    if (node.always !== undefined) specs.push(["always", node.always, null]);
     edges.set(path, []);
-    for (const [event, spec] of specs) {
+    for (const [event, spec, rawEvent] of specs) {
       const items: readonly (string | DeclarativeTransition)[] = [spec].flat();
       for (const item of items) {
         const transition = typeof item === "string" ? { target: item } : item;
         for (const target of strings(transition.target, "target")) {
           const destination = resolve(path, target);
           edges.get(path)?.push({
+            rawEvent,
+            guard: transition.guard,
             event: event + (transition.guard ? " [" + transition.guard + "]" : ""),
             target,
             destination:
@@ -246,10 +253,23 @@ function safeLabel(text: string) {
   );
 }
 
-export function statechartToMermaid(
+export interface StatechartMermaidEdge {
+  readonly edgeIndex: number;
+  readonly sourcePath: string;
+  readonly event: string | null;
+  readonly guard?: string | undefined;
+  readonly label: string;
+}
+
+export function buildStatechartMermaid(
   config: DeclarativeStatechart,
   activeStatePaths?: ReadonlySet<string>,
-): string {
+): {
+  readonly source: string;
+  readonly edges: readonly StatechartMermaidEdge[];
+} {
+  const mermaidEdges: StatechartMermaidEdge[] = [];
+  let edgeIndex = 0;
   const { nodes, edges } = graph(config);
   const ids = new Map([...nodes.keys()].map((path, i) => [path, "s" + i]));
   const lines = ["stateDiagram-v2"];
@@ -265,25 +285,46 @@ export function statechartToMermaid(
         render(key, child, indent + "  ");
         lines.push(indent + "}");
       } else lines.push(declaration);
-      if (child.type === "final") lines.push(indent + id + " --> [*]");
+      if (child.type === "final") {
+        lines.push(indent + id + " --> [*]");
+        edgeIndex++;
+      }
     }
-    if (node.initial && ids.has(join(path, node.initial)))
+    if (node.initial && ids.has(join(path, node.initial))) {
       lines.push(indent + "[*] --> " + ids.get(join(path, node.initial)));
+      edgeIndex++;
+    }
   }
   render("", config, "  ");
   for (const [path, transitions] of edges)
-    for (const { event, destination } of transitions) {
-      if (destination)
-        lines.push(
-          `  ${path ? ids.get(path) : "[*]"} --> ${ids.get(destination)} : ${safeLabel(event)}`,
-        );
+    for (const { event, rawEvent, guard, destination } of transitions) {
+      if (!destination) continue;
+      const currentIndex = edgeIndex++;
+      const label = safeLabel(event);
+      lines.push(`  ${path ? ids.get(path) : "[*]"} --> ${ids.get(destination)} : ${label}`);
+      if (rawEvent !== null) {
+        mermaidEdges.push({
+          edgeIndex: currentIndex,
+          sourcePath: path,
+          event: rawEvent,
+          guard,
+          label,
+        });
+      }
     }
   if (activeStatePaths?.size) {
     lines.push("  classDef active fill:#2563eb,stroke:#1d4ed8,color:#ffffff");
     for (const [path, id] of ids)
       if (path && activeStatePaths.has(path)) lines.push(`  class ${id} active`);
   }
-  return lines.join("\n");
+  return { source: lines.join("\n"), edges: mermaidEdges };
+}
+
+export function statechartToMermaid(
+  config: DeclarativeStatechart,
+  activeStatePaths?: ReadonlySet<string>,
+): string {
+  return buildStatechartMermaid(config, activeStatePaths).source;
 }
 
 export function defaultStatechartTemplate(id: string) {

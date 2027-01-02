@@ -2,6 +2,7 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   alignmentTargets,
   artifactWikilinkTarget,
+  buildStatechartMermaid,
   defaultStatechartTemplate,
   diagramNameFromPath,
   diffCompiledContextBlocks,
@@ -579,6 +580,50 @@ describe("sakuban artifacts", () => {
     expect(parseStatechartConfig('{"initial":"oops","states":{"a":{}}}')).toMatchObject({
       diagnostics: expect.arrayContaining([expect.objectContaining({ severity: "error" })]),
     });
+  });
+  it("indexes only event transitions in the full Mermaid arrow order", () => {
+    const { source, edges } = buildStatechartMermaid({
+      id: "m",
+      initial: "work",
+      states: {
+        work: {
+          type: "parallel",
+          states: {
+            left: {
+              type: "compound",
+              initial: "idle",
+              states: {
+                idle: {
+                  on: { "GO!": { target: "done", guard: "ready" } },
+                  after: { 100: "done" },
+                  always: "done",
+                },
+                done: { type: "final" },
+              },
+            },
+            right: { on: { always: "right" } },
+          },
+        },
+      },
+    });
+    expect(edges).toStrictEqual([
+      {
+        edgeIndex: 3,
+        sourcePath: "work.left.idle",
+        event: "GO!",
+        guard: "ready",
+        label: "GO [ready]",
+      },
+      {
+        edgeIndex: 6,
+        sourcePath: "work.right",
+        event: "always",
+        guard: undefined,
+        label: "always",
+      },
+    ]);
+    const arrows = source.split("\n").filter((line) => line.includes("-->"));
+    for (const edge of edges) expect(arrows[edge.edgeIndex]).toContain(" : " + edge.label);
   });
   it("renders nested parallel regions, final states and active classes safely", () => {
     const chart = statechartToMermaid(

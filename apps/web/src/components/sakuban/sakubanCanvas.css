@@ -220,4 +220,77 @@
     text-overflow: ellipsis;
     white-space: nowrap;
   }
+
+  [data-sakuban="statechart-sim"] .pele-edge.sakuban-sim-edge-inactive,
+  [data-sakuban="statechart-sim"] .pele-edge-label.sakuban-sim-edge-inactive {
+    opacity: 0.42;
+    transition: opacity 120ms ease;
+  }
+
+  [data-sakuban="statechart-sim"] .pele-edge.sakuban-sim-edge-enabled {
+    cursor: pointer;
+    stroke: var(--primary);
+    stroke-width: 2px;
+  }
+
+  [data-sakuban="statechart-sim"] .pele-edge.sakuban-sim-edge-enabled .pele-marker {
+    fill: var(--primary);
+  }
+
+  [data-sakuban="statechart-sim"] .pele-edge-label.sakuban-sim-edge-enabled {
+    cursor: pointer;
+    outline: none;
+  }
+
+  [data-sakuban="statechart-sim"] .pele-edge-label.sakuban-sim-edge-enabled rect {
+    fill: color-mix(in oklab, var(--primary) 14%, var(--card));
+    stroke: var(--primary);
+    stroke-width: 1.25px;
+    rx: 5px;
+    transition: fill 120ms ease;
+  }
+
+  [data-sakuban="statechart-sim"] .pele-edge-label.sakuban-sim-edge-enabled text {
+    fill: var(--primary);
+    font-weight: 600;
+    transition: fill 120ms ease;
+  }
+
+  [data-sakuban="statechart-sim"] .pele-edge-label.sakuban-sim-edge-enabled:hover rect,
+  [data-sakuban="statechart-sim"] .pele-edge-label.sakuban-sim-edge-enabled:focus-visible rect {
+    fill: var(--primary);
+    stroke: var(--primary);
+  }
+
+  [data-sakuban="statechart-sim"] .pele-edge-label.sakuban-sim-edge-enabled:hover text,
+  [data-sakuban="statechart-sim"] .pele-edge-label.sakuban-sim-edge-enabled:focus-visible text {
+    fill: var(--primary-foreground);
+  }
+
+  [data-sakuban="statechart-sim"] .pele-edge-label.sakuban-sim-edge-enabled:focus-visible {
+    outline: 2px solid var(--ring);
+    outline-offset: 2px;
+  }
+
+  [data-sakuban="statechart-sim"] .pele-edge.sakuban-sim-edge-blocked {
+    stroke: var(--warning);
+    stroke-dasharray: 4 3;
+    opacity: 0.72;
+  }
+
+  [data-sakuban="statechart-sim"] .pele-edge.sakuban-sim-edge-blocked .pele-marker {
+    fill: var(--warning);
+  }
+
+  [data-sakuban="statechart-sim"] .pele-edge-label.sakuban-sim-edge-blocked rect {
+    fill: color-mix(in oklab, var(--warning) 10%, var(--card));
+    stroke: var(--warning);
+    stroke-dasharray: 3 2;
+    rx: 5px;
+  }
+
+  [data-sakuban="statechart-sim"] .pele-edge-label.sakuban-sim-edge-blocked text {
+    fill: var(--warning-foreground);
+    opacity: 0.85;
+  }
 }
