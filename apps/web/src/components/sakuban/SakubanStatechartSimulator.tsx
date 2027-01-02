@@ -307,27 +307,38 @@ export function classifySimulationEdges(
     getStateNodes(machine.root, resolved.value) as readonly SimulationStateNode[],
   );
 
-  const selectedByEvent = new Map<string, readonly SelectedTransitionRef[]>();
+  const toRef = (item: SimulationTransition): SelectedTransitionRef => {
+    const list = item.source.transitions.get(item.eventType) ?? [];
+    return {
+      sourcePath: item.source.path.join("."),
+      eventType: item.eventType,
+      transitionIndex: list.indexOf(item),
+    };
+  };
+
+  const selectedByEvent = new Map<
+    string,
+    {
+      readonly candidates: readonly SelectedTransitionRef[];
+      readonly enabled: readonly SelectedTransitionRef[];
+    }
+  >();
   for (const edge of edges) {
     if (edge.event === null || !sourcePaths.has(edge.sourcePath) || selectedByEvent.has(edge.event))
       continue;
-    let selected: readonly SelectedTransitionRef[] = [];
+    let candidates: readonly SelectedTransitionRef[] = [];
+    let enabled: readonly SelectedTransitionRef[] = [];
     try {
-      const candidates = machine.getTransitionData(resolved, { type: edge.event });
-      selected = removeConflictingTransitions(candidates, activeNodes, resolved.historyValue).map(
-        (item) => {
-          const list = item.source.transitions.get(item.eventType) ?? [];
-          return {
-            sourcePath: item.source.path.join("."),
-            eventType: item.eventType,
-            transitionIndex: list.indexOf(item),
-          };
-        },
+      const rawCandidates = machine.getTransitionData(resolved, { type: edge.event });
+      candidates = rawCandidates.map(toRef);
+      enabled = removeConflictingTransitions(rawCandidates, activeNodes, resolved.historyValue).map(
+        toRef,
       );
     } catch {
-      selected = [];
+      candidates = [];
+      enabled = [];
     }
-    selectedByEvent.set(edge.event, selected);
+    selectedByEvent.set(edge.event, { candidates, enabled });
   }
 
   const statuses = new Map<number, SimulationEdgeStatus>();
@@ -336,28 +347,31 @@ export function classifySimulationEdges(
       statuses.set(edge.edgeIndex, "inactive");
       continue;
     }
-    const selected = selectedByEvent.get(edge.event) ?? [];
-    const isSelected = selected.some(
-      (hit) =>
-        hit.sourcePath === edge.sourcePath &&
-        hit.eventType === edge.event &&
-        hit.transitionIndex === edge.transitionIndex,
-    );
+    const selection = selectedByEvent.get(edge.event);
+    const isSelected =
+      selection?.enabled.some(
+        (hit) =>
+          hit.sourcePath === edge.sourcePath &&
+          hit.eventType === edge.event &&
+          hit.transitionIndex === edge.transitionIndex,
+      ) ?? false;
     if (isSelected) {
       statuses.set(edge.edgeIndex, "enabled");
       continue;
     }
     if (edge.guard && !(guardValues[edge.guard] ?? true)) {
       // Only mark as blocked when XState actually reaches and rejects this guard, not when an
-      // active child state or an earlier alternative on the same state already selected a transition.
-      const shadowed = selected.some(
-        (hit) =>
-          isDescendantPath(edge.sourcePath, hit.sourcePath) ||
-          (hit.sourcePath === edge.sourcePath &&
-            hit.eventType === edge.event &&
-            hit.transitionIndex >= 0 &&
-            hit.transitionIndex < edge.transitionIndex),
-      );
+      // active child state or an earlier alternative on the same state already selected a transition
+      // (even if that candidate was later preempted by SCXML conflict resolution).
+      const shadowed =
+        selection?.candidates.some(
+          (hit) =>
+            isDescendantPath(edge.sourcePath, hit.sourcePath) ||
+            (hit.sourcePath === edge.sourcePath &&
+              hit.eventType === edge.event &&
+              hit.transitionIndex >= 0 &&
+              hit.transitionIndex < edge.transitionIndex),
+        ) ?? false;
       statuses.set(edge.edgeIndex, shadowed ? "inactive" : "blocked");
       continue;
     }

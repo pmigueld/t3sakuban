@@ -311,8 +311,13 @@ describe("SakubanStatechartSimulator transition helpers", () => {
             },
             b: {
               initial: "b1",
+              on: { GO: { target: "#parExitFirst.outside", guard: "parentGuard" } },
               states: {
-                b1: { on: { GO: "b2" } },
+                b1: {
+                  on: {
+                    GO: [{ target: "b2" }, { target: "b2", guard: "fallbackGuard" }],
+                  },
+                },
                 b2: {},
               },
             },
@@ -322,8 +327,13 @@ describe("SakubanStatechartSimulator transition helpers", () => {
     };
     const exitFirstMermaid = buildStatechartMermaid(exitFirst);
     const runExitFirst = (canExit: boolean) => {
-      const guardValues = { canExit };
-      const machine = buildSimulationMachine(exitFirst, ["canExit"], [], guardValues);
+      const guardValues = { canExit, parentGuard: false, fallbackGuard: false };
+      const machine = buildSimulationMachine(
+        exitFirst,
+        ["canExit", "parentGuard", "fallbackGuard"],
+        [],
+        guardValues,
+      );
       const [snapshot] = initialTransition(machine);
       const statuses = classifySimulationEdges(
         machine,
@@ -336,6 +346,7 @@ describe("SakubanStatechartSimulator transition helpers", () => {
         nextValue: nextSnapshot.value,
         edges: exitFirstMermaid.edges.map((edge) => ({
           sourcePath: edge.sourcePath,
+          label: edge.label,
           status: statuses.get(edge.edgeIndex),
         })),
       };
@@ -344,16 +355,20 @@ describe("SakubanStatechartSimulator transition helpers", () => {
     expect(runExitFirst(true)).toEqual({
       nextValue: "outside",
       edges: [
-        { sourcePath: "work.a.a1", status: "enabled" },
-        { sourcePath: "work.b.b1", status: "inactive" },
+        { sourcePath: "work.a.a1", label: "GO [canExit]", status: "enabled" },
+        { sourcePath: "work.b", label: "GO [parentGuard]", status: "inactive" },
+        { sourcePath: "work.b.b1", label: "GO", status: "inactive" },
+        { sourcePath: "work.b.b1", label: "GO [fallbackGuard]", status: "inactive" },
       ],
     });
 
     expect(runExitFirst(false)).toEqual({
       nextValue: { work: { a: "a1", b: "b2" } },
       edges: [
-        { sourcePath: "work.a.a1", status: "blocked" },
-        { sourcePath: "work.b.b1", status: "enabled" },
+        { sourcePath: "work.a.a1", label: "GO [canExit]", status: "blocked" },
+        { sourcePath: "work.b", label: "GO [parentGuard]", status: "inactive" },
+        { sourcePath: "work.b.b1", label: "GO", status: "enabled" },
+        { sourcePath: "work.b.b1", label: "GO [fallbackGuard]", status: "inactive" },
       ],
     });
 
