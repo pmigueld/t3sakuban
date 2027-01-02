@@ -1,11 +1,28 @@
 @layer components {
   [data-sakuban="canvas-frame"],
-  [data-sakuban="canvas"],
   [data-sakuban="document"] {
     --sakuban-desk: color-mix(in oklab, black 5%, var(--background));
     --sakuban-paper: var(--card);
+    --sakuban-paper-active: var(--card);
     --sakuban-paper-near: color-mix(in oklab, var(--sakuban-paper) 68%, var(--sakuban-desk));
     --sakuban-paper-far: color-mix(in oklab, var(--sakuban-paper) 34%, var(--sakuban-desk));
+  }
+
+  /* In light mode, softly recede surrounding surfaces while editing so the white active card lifts without dimming text. */
+  [data-sakuban="canvas-frame"][data-editing="true"],
+  [data-sakuban="document"][data-editing="true"] {
+    --sakuban-paper: color-mix(in oklab, var(--card) 45%, var(--sakuban-desk));
+  }
+
+  /* In dark mode, lift the active editing card off the near-black surface instead of inverting to glaring white. */
+  .dark [data-sakuban="canvas-frame"],
+  .dark [data-sakuban="document"] {
+    --sakuban-paper-active: color-mix(in oklab, var(--foreground) 12%, var(--card));
+  }
+
+  .dark [data-sakuban="canvas-frame"][data-editing="true"],
+  .dark [data-sakuban="document"][data-editing="true"] {
+    --sakuban-paper: var(--card);
   }
 
   [data-sakuban="trail"] {

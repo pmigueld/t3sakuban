@@ -361,6 +361,7 @@ export function SakubanColumnsCanvas({
       tabIndex={0}
       onKeyDown={handleKeyDown}
       data-sakuban="canvas-frame"
+      data-editing={isEditing ? "true" : undefined}
       className="relative flex h-full min-h-0 flex-col bg-(--sakuban-desk) outline-none"
     >
       {showTrail && lineageTrail.length > 0 ? (
@@ -472,6 +473,8 @@ export function SakubanColumnsCanvas({
                           index === 0 && preamble === null && "rounded-t-lg",
                           index === lastIndex && "rounded-b-lg",
                           LIGHT_CLASS[lights.get(section.ref) ?? "far"],
+                          isCardEditing &&
+                            "z-10 rounded-lg bg-(--sakuban-paper-active) text-foreground shadow-sm",
                           includedSet !== null &&
                             !includedSet.has(section.ref) &&
                             "opacity-25 hover:opacity-60",
@@ -484,7 +487,12 @@ export function SakubanColumnsCanvas({
                         }}
                         onDrop={(event) => handleCardDrop(event, section)}
                       >
-                        {isSelected ? (
+                        {isCardEditing ? (
+                          <span
+                            aria-hidden
+                            className="pointer-events-none absolute inset-y-3 start-0 z-10 border-s-3 border-primary"
+                          />
+                        ) : isSelected ? (
                           <span
                             aria-hidden
                             className="pointer-events-none absolute inset-0 z-10 rounded-lg border border-s-3 border-primary"
@@ -504,12 +512,13 @@ export function SakubanColumnsCanvas({
                         ) : null}
 
                         {isCardEditing ? (
-                          <div className="px-5 py-3">
+                          <div className="px-5 pt-3 pb-3.5">
                             <SakubanSectionEditor
                               key={`${editorKeyPrefix ?? ""}:${section.ref}`}
                               section={section}
                               workspace={workspace}
                               saving={saving}
+                              titleClassName="text-base leading-snug font-semibold"
                               {...(onEditorDirtyChange
                                 ? { onDirtyChange: onEditorDirtyChange }
                                 : {})}

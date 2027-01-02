@@ -10,12 +10,13 @@ import { useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
 import { Badge } from "~/components/ui/badge";
 import { Button } from "~/components/ui/button";
 import { Kbd } from "~/components/ui/kbd";
-import { isMacPlatform } from "~/lib/utils";
+import { cn, isMacPlatform } from "~/lib/utils";
 
 export interface SakubanSectionEditorProps {
   readonly section: Section;
   readonly workspace: SpecWorkspace;
   readonly saving?: boolean;
+  readonly titleClassName?: string | undefined;
   readonly onSave: (title: string, body: string) => void | Promise<unknown>;
   readonly onCancel: () => void;
   readonly onDirtyChange?: (dirty: boolean) => void;
@@ -82,6 +83,7 @@ export function SakubanSectionEditor({
   section,
   workspace,
   saving = false,
+  titleClassName,
   onSave,
   onCancel,
   onDirtyChange,
@@ -125,6 +127,8 @@ export function SakubanSectionEditor({
 
   const wikilink = activeWikilinkQuery(body, cursorPos);
   const suggestions = wikilink ? suggestWikilinks(workspace, section.ref, wikilink.query) : [];
+  const activeSuggestionIdx =
+    suggestions.length > 0 ? Math.min(highlightIdx, suggestions.length - 1) : 0;
 
   const insertWikilink = ({ link }: WikilinkSuggestion) => {
     if (!wikilink) return;
@@ -188,7 +192,7 @@ export function SakubanSectionEditor({
         return;
       }
       if (event.key === "Enter" || event.key === "Tab") {
-        const picked = suggestions[highlightIdx] ?? suggestions[0];
+        const picked = suggestions[activeSuggestionIdx] ?? suggestions[0];
         if (picked) {
           event.preventDefault();
           insertWikilink(picked);
@@ -209,10 +213,7 @@ export function SakubanSectionEditor({
   };
 
   return (
-    <div
-      className="flex flex-col gap-2 rounded-lg border border-primary/40 bg-card p-3 shadow-sm"
-      onClick={(event) => event.stopPropagation()}
-    >
+    <div className="flex flex-col gap-2" onClick={(event) => event.stopPropagation()}>
       <input
         dir="auto"
         aria-label={gt`Section title`}
@@ -226,7 +227,10 @@ export function SakubanSectionEditor({
         }}
         onKeyDown={handleTitleKeyDown}
         placeholder={gt`Section title`}
-        className="w-full rounded-sm focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring bg-transparent text-sm font-semibold text-foreground outline-none placeholder:text-muted-foreground/60"
+        className={cn(
+          "w-full border-b border-transparent bg-transparent pb-0.5 text-foreground caret-primary outline-hidden transition-colors placeholder:text-muted-foreground/60 focus:border-primary/40",
+          titleClassName ?? "text-base leading-snug font-semibold",
+        )}
       />
       <div className="relative">
         <textarea
@@ -234,7 +238,9 @@ export function SakubanSectionEditor({
           aria-label={gt`Section body`}
           aria-controls={suggestions.length > 0 ? suggestionsListboxId : undefined}
           aria-activedescendant={
-            suggestions.length > 0 ? `${suggestionsListboxId}-option-${highlightIdx}` : undefined
+            suggestions.length > 0
+              ? `${suggestionsListboxId}-option-${activeSuggestionIdx}`
+              : undefined
           }
           ref={bodyRef}
           value={body}
@@ -252,14 +258,14 @@ export function SakubanSectionEditor({
           onKeyDown={handleBodyKeyDown}
           placeholder={gt`Write specification prose... Type [[ to link a section, diagram, or statechart.`}
           rows={4}
-          className="w-full rounded-sm focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring resize-none bg-transparent font-mono text-xs leading-relaxed text-foreground/90 outline-none placeholder:text-muted-foreground/50"
+          className="w-full resize-none bg-transparent font-mono text-xs leading-relaxed text-foreground/90 caret-primary outline-hidden placeholder:text-muted-foreground/50"
         />
         {suggestions.length > 0 ? (
           <div
             id={suggestionsListboxId}
             role="listbox"
             aria-label={gt`Link suggestions`}
-            className="absolute right-0 left-0 z-20 mt-1 max-h-48 overflow-y-auto rounded-md border border-border bg-popover p-1 shadow-md"
+            className="absolute right-0 left-0 z-20 mt-1 max-h-48 overflow-y-auto rounded-md border border-border bg-(--sakuban-paper-active) p-1 shadow-lg"
           >
             {suggestions.map((candidate, index) => (
               <button
@@ -267,11 +273,11 @@ export function SakubanSectionEditor({
                 id={`${suggestionsListboxId}-option-${index}`}
                 type="button"
                 role="option"
-                aria-selected={index === highlightIdx}
+                aria-selected={index === activeSuggestionIdx}
                 onMouseDown={(event) => event.preventDefault()}
                 onClick={() => insertWikilink(candidate)}
                 className={`flex w-full items-center justify-between gap-2 rounded px-2 py-1 text-start text-xs ${
-                  index === highlightIdx
+                  index === activeSuggestionIdx
                     ? "bg-accent text-accent-foreground"
                     : "text-foreground hover:bg-accent/60"
                 }`}
@@ -297,7 +303,7 @@ export function SakubanSectionEditor({
           </div>
         ) : null}
       </div>
-      <div className="flex items-center justify-between gap-2 border-t border-border/60 pt-2">
+      <div className="flex items-center justify-between gap-2 pt-1">
         <span className="inline-flex items-center gap-1 text-2xs text-muted-foreground">
           {confirmDiscard ? (
             <T>Unsaved changes. Press Esc again to discard.</T>

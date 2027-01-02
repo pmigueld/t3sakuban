@@ -103,9 +103,10 @@ export function SakubanDocumentView({
       ref={rootRef}
       tabIndex={-1}
       data-sakuban="document"
+      data-editing={editingRef !== null ? "true" : undefined}
       className="h-full overflow-y-auto bg-(--sakuban-desk) px-4 py-8 outline-none scrollbar-gutter-both sm:px-6"
     >
-      <div className="mx-auto flex max-w-3xl flex-col gap-10 rounded-xl border border-border/60 bg-card px-6 py-8 shadow-xs sm:px-10 sm:py-10">
+      <div className="mx-auto flex max-w-3xl flex-col gap-10 rounded-xl border border-border/60 bg-(--sakuban-paper) px-6 py-8 shadow-xs transition-colors duration-150 sm:px-10 sm:py-10">
         {workspace.chapters.map((chapter) => (
           <section
             key={chapter.key}
@@ -125,7 +126,7 @@ export function SakubanDocumentView({
             </div>
 
             {chapter.preamble.trim().length > 0 ? (
-              <div className="pl-4 italic text-muted-foreground">
+              <div className="pl-4 italic text-foreground/70">
                 <SakubanMarkdown
                   text={chapter.preamble}
                   workspace={workspace}
@@ -186,20 +187,28 @@ export function SakubanDocumentView({
                           }
                     }
                     className={cn(
-                      "scroll-my-6 rounded-md px-3 py-2 transition-colors focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
-                      isSelected && "bg-muted/25",
+                      "relative scroll-my-6 rounded-md px-3 py-2 transition-colors focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+                      isSelected && !isEditing && "bg-muted/25",
+                      isEditing && "rounded-lg bg-(--sakuban-paper-active) py-3 shadow-sm",
                     )}
                   >
                     {isEditing ? (
-                      <SakubanSectionEditor
-                        key={`${editorKeyPrefix ?? ""}:${section.ref}`}
-                        section={section}
-                        workspace={workspace}
-                        saving={saving}
-                        onSave={(title, body) => onSaveSection(section.ref, title, body)}
-                        onCancel={onCancelEdit}
-                        {...(onEditorDirtyChange ? { onDirtyChange: onEditorDirtyChange } : {})}
-                      />
+                      <>
+                        <span
+                          aria-hidden
+                          className="pointer-events-none absolute inset-y-3 start-0 z-10 border-s-3 border-primary"
+                        />
+                        <SakubanSectionEditor
+                          key={`${editorKeyPrefix ?? ""}:${section.ref}`}
+                          section={section}
+                          workspace={workspace}
+                          saving={saving}
+                          titleClassName={headingClass(section.level)}
+                          onSave={(title, body) => onSaveSection(section.ref, title, body)}
+                          onCancel={onCancelEdit}
+                          {...(onEditorDirtyChange ? { onDirtyChange: onEditorDirtyChange } : {})}
+                        />
+                      </>
                     ) : (
                       <>
                         <h2
