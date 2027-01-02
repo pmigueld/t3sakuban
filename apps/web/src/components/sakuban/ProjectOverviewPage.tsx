@@ -1127,7 +1127,10 @@ export function ProjectOverviewPage() {
                         variant={showSpecBrowser ? "secondary" : "ghost"}
                         aria-pressed={showSpecBrowser}
                         aria-label={railToggleLabel}
-                        onClick={toggleSpecBrowser}
+                        onClick={() => {
+                          if (mainContentInert) closeAuxPanel();
+                          toggleSpecBrowser();
+                        }}
                       />
                     }
                     label={railToggleLabel}
@@ -1178,7 +1181,10 @@ export function ProjectOverviewPage() {
                 <SakubanSearchInput
                   workspace={workspace}
                   selectedRef={effectiveSelectedRef}
-                  onSelectSection={handleSearchSelectSection}
+                  onSelectSection={(ref) => {
+                    if (mainContentInert) closeAuxPanel();
+                    handleSearchSelectSection(ref);
+                  }}
                   onCloseFocus={() => setRevealKey((prev) => prev + 1)}
                 />
                 <SharedTooltipTrigger
@@ -1190,6 +1196,7 @@ export function ProjectOverviewPage() {
                       aria-label={isMac ? gt`Undo (⌘Z)` : gt`Undo (Ctrl+Z)`}
                       disabled={!canWrite || !controller.canUndo || controller.saving}
                       onClick={() => {
+                        if (mainContentInert) closeAuxPanel();
                         void controller.undo().then((ref) => {
                           if (ref && isOnBoardRef.current) handleSelectSection(ref);
                         });
@@ -1208,6 +1215,7 @@ export function ProjectOverviewPage() {
                       aria-label={isMac ? gt`Redo (⌘⇧Z)` : gt`Redo (Ctrl+Shift+Z)`}
                       disabled={!canWrite || !controller.canRedo || controller.saving}
                       onClick={() => {
+                        if (mainContentInert) closeAuxPanel();
                         void controller.redo().then((ref) => {
                           if (ref && isOnBoardRef.current) handleSelectSection(ref);
                         });

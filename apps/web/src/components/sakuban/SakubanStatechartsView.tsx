@@ -1,5 +1,5 @@
 import { useAtomValue } from "@effect/atom-react";
-import { normalizeLineBreaks, type FileContents } from "@pierre/diffs";
+import { uniformLineEndings, type FileContents } from "@pierre/diffs";
 import { Editor, type EditorFactory } from "@pierre/diffs/edit";
 import { EditProvider, File, Virtualizer } from "@pierre/diffs/react";
 import {
@@ -11,6 +11,7 @@ import {
 } from "@t3tools/client-runtime/sakuban";
 import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
 import type { EditorId } from "@t3tools/contracts/editor";
+import { fileContentRevision } from "@t3tools/shared/fileContentRevision";
 import {
   artifactWikilinkTarget,
   defaultStatechartTemplate,
@@ -155,21 +156,23 @@ const createStatechartEditor: EditorFactory<undefined, undefined> = (
   editStateKey,
 ) => new Editor(editorType, options, editStateKey);
 
-function statechartFileOf(path: string, contents: string, revision: number): FileContents {
+function statechartFileOf(cacheScope: string, path: string, contents: string): FileContents {
   return {
     name: path,
     lang: "json",
     contents,
-    cacheKey: `sakuban-statechart:${path}:${revision}:${contents.length}`,
+    cacheKey: `sakuban-statechart:${cacheScope}:${path}:${fileContentRevision(contents)}`,
   };
 }
 
-function StatechartCodeEditor({
+export function StatechartCodeEditor({
+  cacheScope,
   path,
   value,
   readOnly,
   onChange,
 }: {
+  readonly cacheScope: string;
   readonly path: string;
   readonly value: string;
   readonly readOnly: boolean;
@@ -177,15 +180,20 @@ function StatechartCodeEditor({
 }) {
   const { resolvedTheme } = useTheme();
   const diffThemeName = useDiffThemeName(resolvedTheme);
-  const [revision, setRevision] = useState(0);
-  const [shown, setShown] = useState<FileContents>(() => statechartFileOf(path, value, 0));
+  const [shown, setShown] = useState<FileContents>(() => statechartFileOf(cacheScope, path, value));
   const [edited, setEdited] = useState<string | null>(null);
-  if (value !== (edited ?? shown.contents)) {
-    setRevision(revision + 1);
-    setShown(statechartFileOf(path, value, revision + 1));
+  const expectedCacheKey = statechartFileOf(cacheScope, path, value).cacheKey;
+  // Promote in-flight edits into `shown` before Pierre detaches on readOnly, and resync whenever
+  // external `value`, `path`, or `cacheScope` changes so detaching never reverts to an old baseline.
+  if (
+    value !== (edited ?? shown.contents) ||
+    (readOnly && edited !== null) ||
+    (edited === null && shown.cacheKey !== expectedCacheKey)
+  ) {
+    setShown(statechartFileOf(cacheScope, path, value));
     setEdited(null);
   }
-  const normalizedBaseline = normalizeLineBreaks(shown.contents);
+  const editorBaseline = uniformLineEndings(shown.contents);
   const { ready: editable, onPostRender } = useEditableAfterHighlight(shown);
 
   return (
@@ -198,7 +206,7 @@ function StatechartCodeEditor({
           file={shown}
           edit={editable && !readOnly}
           onEditChange={({ file, editor }) => {
-            const atBaseline = file.contents === normalizedBaseline;
+            const atBaseline = file.contents === editorBaseline;
             if (edited === null && atBaseline) {
               // Undo after a reload or format must not autosave the previous text.
               editor.getEditState()?.document?.clearHistory();
@@ -613,10 +621,12 @@ function StatechartEditorPane({
           <div className="flex min-h-0 flex-col overflow-hidden">
             <DiffWorkerPoolProvider>
               <div
+                role="region"
                 className="flex min-h-0 flex-1 flex-col overflow-hidden bg-background"
                 aria-label={gt`Statechart JSON source`}
               >
                 <StatechartCodeEditor
+                  cacheScope={`${environmentId}:${projectId}:${specDir}`}
                   path={artifact.path}
                   value={draftText}
                   readOnly={!canWrite || isDeleting}
@@ -896,7 +906,7 @@ export function SakubanStatechartsView({
 
       {activeArtifact ? (
         <StatechartEditorPane
-          key={`${environmentId}:${projectId}:${activeArtifact.path}`}
+          key={`${environmentId}:${projectId}:${specDir}:${activeArtifact.path}`}
           environmentId={environmentId}
           projectId={projectId}
           workspaceRoot={workspaceRoot}

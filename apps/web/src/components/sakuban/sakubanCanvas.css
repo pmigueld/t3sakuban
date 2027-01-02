@@ -251,7 +251,7 @@
   }
 
   [data-sakuban="statechart-sim"] .pele-edge-label.sakuban-sim-edge-enabled text {
-    fill: var(--primary);
+    fill: var(--info-foreground);
     font-weight: 600;
     transition: fill 120ms ease;
   }
@@ -282,11 +282,20 @@
     fill: var(--warning);
   }
 
+  [data-sakuban="statechart-sim"] .pele-edge-label.sakuban-sim-edge-blocked {
+    outline: none;
+  }
+
   [data-sakuban="statechart-sim"] .pele-edge-label.sakuban-sim-edge-blocked rect {
     fill: color-mix(in oklab, var(--warning) 10%, var(--card));
     stroke: var(--warning);
     stroke-dasharray: 3 2;
     rx: 5px;
+  }
+
+  [data-sakuban="statechart-sim"] .pele-edge-label.sakuban-sim-edge-blocked:focus-visible {
+    outline: 2px solid var(--ring);
+    outline-offset: 2px;
   }
 
   [data-sakuban="statechart-sim"] .pele-edge-label.sakuban-sim-edge-blocked text {

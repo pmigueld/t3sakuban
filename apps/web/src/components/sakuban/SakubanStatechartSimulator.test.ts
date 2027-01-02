@@ -1,8 +1,12 @@
-import type { DeclarativeStatechart } from "@t3tools/shared/sakuban";
+import { buildStatechartMermaid, type DeclarativeStatechart } from "@t3tools/shared/sakuban";
 import { describe, expect, it } from "vite-plus/test";
 import { initialTransition } from "xstate";
 
-import { buildSimulationMachine, stepSimulationSnapshot } from "./SakubanStatechartSimulator";
+import {
+  buildSimulationMachine,
+  classifySimulationEdges,
+  stepSimulationSnapshot,
+} from "./SakubanStatechartSimulator";
 
 describe("SakubanStatechartSimulator transition helpers", () => {
   it("preserves shallow history when rebuilding the machine between events and guard toggles", () => {
@@ -129,5 +133,163 @@ describe("SakubanStatechartSimulator transition helpers", () => {
     const machine = buildSimulationMachine(cyclic, [], [], {});
     const [snapshot] = initialTransition(machine);
     expect(snapshot.status).toBe("error");
+  });
+
+  it("enables only the first matching guarded alternative and marks shadowed branches inactive", () => {
+    const config: DeclarativeStatechart = {
+      id: "guarded-order",
+      initial: "a",
+      states: {
+        a: {
+          on: {
+            GO: [
+              { target: "ok", guard: "isOk" },
+              { target: "bad", guard: "isBad" },
+              { target: "fallback" },
+            ],
+          },
+        },
+        ok: {},
+        bad: {},
+        fallback: {},
+      },
+    };
+    const { edges } = buildStatechartMermaid(config);
+    const classify = (guardValues: Record<string, boolean>) => {
+      const machine = buildSimulationMachine(config, ["isOk", "isBad"], [], guardValues);
+      const [snapshot] = initialTransition(machine);
+      const statuses = classifySimulationEdges(machine, snapshot, edges, guardValues);
+      return edges.map((edge) => ({
+        label: edge.label,
+        status: statuses.get(edge.edgeIndex),
+      }));
+    };
+
+    expect(classify({ isOk: true, isBad: true })).toEqual([
+      { label: "GO [isOk]", status: "enabled" },
+      { label: "GO [isBad]", status: "inactive" },
+      { label: "GO", status: "inactive" },
+    ]);
+
+    expect(classify({ isOk: true, isBad: false })).toEqual([
+      { label: "GO [isOk]", status: "enabled" },
+      { label: "GO [isBad]", status: "inactive" },
+      { label: "GO", status: "inactive" },
+    ]);
+
+    expect(classify({ isOk: false, isBad: true })).toEqual([
+      { label: "GO [isOk]", status: "blocked" },
+      { label: "GO [isBad]", status: "enabled" },
+      { label: "GO", status: "inactive" },
+    ]);
+
+    expect(classify({ isOk: false, isBad: false })).toEqual([
+      { label: "GO [isOk]", status: "blocked" },
+      { label: "GO [isBad]", status: "blocked" },
+      { label: "GO", status: "enabled" },
+    ]);
+  });
+
+  it("respects child-over-parent priority and falls back to parent when child guard fails", () => {
+    const config: DeclarativeStatechart = {
+      id: "hierarchy",
+      initial: "active",
+      states: {
+        idle: {},
+        active: {
+          initial: "editing",
+          on: { CANCEL: "idle" },
+          states: {
+            editing: {
+              on: { CANCEL: { target: "viewing", guard: "canCancelEdit" } },
+            },
+            viewing: {},
+          },
+        },
+      },
+    };
+    const { edges } = buildStatechartMermaid(config);
+    const classify = (canCancelEdit: boolean) => {
+      const guardValues = { canCancelEdit };
+      const machine = buildSimulationMachine(config, ["canCancelEdit"], [], guardValues);
+      const [snapshot] = initialTransition(machine);
+      const statuses = classifySimulationEdges(machine, snapshot, edges, guardValues);
+      return edges.map((edge) => ({
+        sourcePath: edge.sourcePath,
+        label: edge.label,
+        status: statuses.get(edge.edgeIndex),
+      }));
+    };
+
+    expect(classify(true)).toEqual([
+      { sourcePath: "active", label: "CANCEL", status: "inactive" },
+      { sourcePath: "active.editing", label: "CANCEL [canCancelEdit]", status: "enabled" },
+    ]);
+
+    expect(classify(false)).toEqual([
+      { sourcePath: "active", label: "CANCEL", status: "enabled" },
+      { sourcePath: "active.editing", label: "CANCEL [canCancelEdit]", status: "blocked" },
+    ]);
+  });
+
+  it("enables orthogonal parallel transitions and respects leading targetless guards", () => {
+    const config: DeclarativeStatechart = {
+      id: "parallel-and-targetless",
+      initial: "work",
+      states: {
+        done: {},
+        work: {
+          type: "parallel",
+          on: { PING: "done" },
+          states: {
+            a: {
+              initial: "a1",
+              states: {
+                a1: {
+                  on: {
+                    PING: "a2",
+                    STEP: [{ actions: "noop", guard: "intercept" }, { target: "a2" }],
+                  },
+                },
+                a2: {},
+              },
+            },
+            b: {
+              initial: "b1",
+              states: {
+                b1: { on: { PING: "b2" } },
+                b2: {},
+              },
+            },
+          },
+        },
+      },
+    };
+    const { edges } = buildStatechartMermaid(config);
+    const classify = (intercept: boolean) => {
+      const guardValues = { intercept };
+      const machine = buildSimulationMachine(config, ["intercept"], ["noop"], guardValues);
+      const [snapshot] = initialTransition(machine);
+      const statuses = classifySimulationEdges(machine, snapshot, edges, guardValues);
+      return edges.map((edge) => ({
+        sourcePath: edge.sourcePath,
+        event: edge.event,
+        status: statuses.get(edge.edgeIndex),
+      }));
+    };
+
+    expect(classify(true)).toEqual([
+      { sourcePath: "work", event: "PING", status: "inactive" },
+      { sourcePath: "work.a.a1", event: "PING", status: "enabled" },
+      { sourcePath: "work.a.a1", event: "STEP", status: "inactive" },
+      { sourcePath: "work.b.b1", event: "PING", status: "enabled" },
+    ]);
+
+    expect(classify(false)).toEqual([
+      { sourcePath: "work", event: "PING", status: "inactive" },
+      { sourcePath: "work.a.a1", event: "PING", status: "enabled" },
+      { sourcePath: "work.a.a1", event: "STEP", status: "enabled" },
+      { sourcePath: "work.b.b1", event: "PING", status: "enabled" },
+    ]);
   });
 });

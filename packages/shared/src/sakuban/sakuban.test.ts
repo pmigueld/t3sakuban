@@ -594,7 +594,13 @@ describe("sakuban artifacts", () => {
               initial: "idle",
               states: {
                 idle: {
-                  on: { "GO!": { target: "done", guard: "ready" } },
+                  on: {
+                    "GO!": [
+                      { actions: "log", guard: "shouldLog" },
+                      { target: "done", guard: "ready" },
+                      { target: "done" },
+                    ],
+                  },
                   after: { 100: "done" },
                   always: "done",
                 },
@@ -611,13 +617,23 @@ describe("sakuban artifacts", () => {
         edgeIndex: 3,
         sourcePath: "work.left.idle",
         event: "GO!",
+        transitionIndex: 1,
         guard: "ready",
         label: "GO [ready]",
       },
       {
-        edgeIndex: 6,
+        edgeIndex: 4,
+        sourcePath: "work.left.idle",
+        event: "GO!",
+        transitionIndex: 2,
+        guard: undefined,
+        label: "GO",
+      },
+      {
+        edgeIndex: 7,
         sourcePath: "work.right",
         event: "always",
+        transitionIndex: 0,
         guard: undefined,
         label: "always",
       },

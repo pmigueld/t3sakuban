@@ -116,11 +116,10 @@ function checkSnapshot(snapshot: MachineSnapshot) {
   if (snapshot.status === "error") throw snapshot.error;
 }
 
-export function stepSimulationSnapshot(
+function resolveMachineSnapshot(
   machine: MachineInstance,
   currentSnapshot: MachineSnapshot,
-  eventName: string,
-) {
+): MachineSnapshot {
   const historyValue = Object.fromEntries(
     Object.entries(currentSnapshot.historyValue).map(([id, nodes]) => [
       id,
@@ -128,11 +127,19 @@ export function stepSimulationSnapshot(
     ]),
   );
   // XState consults the snapshot's machine for guard implementations; remap history nodes to it.
-  const snapshot = machine.resolveState({
+  return machine.resolveState({
     value: currentSnapshot.value,
     context: currentSnapshot.context,
     historyValue,
   });
+}
+
+export function stepSimulationSnapshot(
+  machine: MachineInstance,
+  currentSnapshot: MachineSnapshot,
+  eventName: string,
+) {
+  const snapshot = resolveMachineSnapshot(machine, currentSnapshot);
   const [nextSnapshot, executableActions] = transition(machine, snapshot, {
     type: eventName,
   });
@@ -150,6 +157,86 @@ function withActiveAncestors(activeStatePaths: ReadonlySet<string>): Set<string>
     }
   }
   return paths;
+}
+
+function isDescendantPath(ancestor: string, candidate: string): boolean {
+  if (ancestor === candidate) return false;
+  if (ancestor === "") return candidate.length > 0;
+  return candidate.startsWith(`${ancestor}.`);
+}
+
+export type SimulationEdgeStatus = "enabled" | "blocked" | "inactive";
+
+interface SelectedTransitionRef {
+  readonly sourcePath: string;
+  readonly eventType: string;
+  readonly transitionIndex: number;
+}
+
+export function classifySimulationEdges(
+  machine: MachineInstance,
+  currentSnapshot: MachineSnapshot,
+  edges: readonly StatechartMermaidEdge[],
+  guardValues: Readonly<Record<string, boolean>>,
+): ReadonlyMap<number, SimulationEdgeStatus> {
+  const resolved = resolveMachineSnapshot(machine, currentSnapshot);
+  const activeStatePaths = collectActiveStatePaths(resolved.value);
+  const sourcePaths = withActiveAncestors(activeStatePaths);
+
+  const selectedByEvent = new Map<string, readonly SelectedTransitionRef[]>();
+  for (const edge of edges) {
+    if (edge.event === null || !sourcePaths.has(edge.sourcePath) || selectedByEvent.has(edge.event))
+      continue;
+    let selected: readonly SelectedTransitionRef[] = [];
+    try {
+      selected = machine.getTransitionData(resolved, { type: edge.event }).map((item) => {
+        const list = item.source.transitions.get(item.eventType) ?? [];
+        return {
+          sourcePath: item.source.path.join("."),
+          eventType: item.eventType,
+          transitionIndex: list.indexOf(item),
+        };
+      });
+    } catch {
+      selected = [];
+    }
+    selectedByEvent.set(edge.event, selected);
+  }
+
+  const statuses = new Map<number, SimulationEdgeStatus>();
+  for (const edge of edges) {
+    if (edge.event === null || !sourcePaths.has(edge.sourcePath)) {
+      statuses.set(edge.edgeIndex, "inactive");
+      continue;
+    }
+    const selected = selectedByEvent.get(edge.event) ?? [];
+    const isSelected = selected.some(
+      (hit) =>
+        hit.sourcePath === edge.sourcePath &&
+        hit.eventType === edge.event &&
+        hit.transitionIndex === edge.transitionIndex,
+    );
+    if (isSelected) {
+      statuses.set(edge.edgeIndex, "enabled");
+      continue;
+    }
+    if (edge.guard && !(guardValues[edge.guard] ?? true)) {
+      // Only mark as blocked when XState actually reaches and rejects this guard, not when an
+      // active child state or an earlier alternative on the same state already selected a transition.
+      const shadowed = selected.some(
+        (hit) =>
+          isDescendantPath(edge.sourcePath, hit.sourcePath) ||
+          (hit.sourcePath === edge.sourcePath &&
+            hit.eventType === edge.event &&
+            hit.transitionIndex >= 0 &&
+            hit.transitionIndex < edge.transitionIndex),
+      );
+      statuses.set(edge.edgeIndex, shadowed ? "inactive" : "blocked");
+      continue;
+    }
+    statuses.set(edge.edgeIndex, "inactive");
+  }
+  return statuses;
 }
 
 const SIM_EDGE_CLASSES = [
@@ -175,14 +262,12 @@ function sameLabel(rendered: string | null | undefined, expected: string): boole
 function decorateSimulationEdges(
   svg: SVGSVGElement,
   edges: readonly StatechartMermaidEdge[],
-  activeStatePaths: ReadonlySet<string>,
-  guardValues: Readonly<Record<string, boolean>>,
+  edgeStatuses: ReadonlyMap<number, SimulationEdgeStatus>,
   labels: {
     readonly trigger: (event: string) => string;
     readonly blocked: (guard: string) => string;
   },
 ) {
-  const sourcePaths = withActiveAncestors(activeStatePaths);
   const edgesById = new Map(edges.map((edge) => [`edge${edge.edgeIndex}`, edge]));
   const labelsById = new Map(
     [...svg.querySelectorAll('.pele-edge-label[data-id^="edge"]')].map((element) => [
@@ -199,32 +284,35 @@ function decorateSimulationEdges(
     const mark = (className: string) => {
       for (const element of elements) element.classList.add(className);
     };
+    const status = edge ? (edgeStatuses.get(edge.edgeIndex) ?? "inactive") : "inactive";
 
     if (
       !edge ||
       edge.event === null ||
       !labelElement ||
       !sameLabel(labelElement.querySelector("text")?.textContent, edge.label) ||
-      !sourcePaths.has(edge.sourcePath)
+      status === "inactive"
     ) {
       mark("sakuban-sim-edge-inactive");
       continue;
     }
 
     labelElement.setAttribute("role", "button");
-    if (edge.guard && !(guardValues[edge.guard] ?? true)) {
+    labelElement.setAttribute("tabindex", "0");
+    if (status === "blocked" && edge.guard) {
+      const blockedLabel = labels.blocked(edge.guard);
       mark("sakuban-sim-edge-blocked");
       labelElement.setAttribute("aria-disabled", "true");
+      labelElement.setAttribute("aria-label", blockedLabel);
       const title = svg.ownerDocument.createElementNS("http://www.w3.org/2000/svg", "title");
       title.setAttribute("data-sim-title", "");
-      title.textContent = labels.blocked(edge.guard);
+      title.textContent = blockedLabel;
       labelElement.append(title);
       continue;
     }
 
     mark("sakuban-sim-edge-enabled");
     for (const element of elements) element.setAttribute("data-sim-event", edge.event);
-    labelElement.setAttribute("tabindex", "0");
     labelElement.setAttribute("aria-label", labels.trigger(edge.event));
   }
 }
@@ -243,6 +331,7 @@ export default function SakubanStatechartSimulator({
   // A new object for every drawn SVG, so the decoration effect runs again after each redraw.
   const [svgApi, setSvgApi] = useState<MermaidSvgApi | null>(null);
   const refocusEventRef = useRef<string | null>(null);
+  const resetButtonRef = useRef<HTMLButtonElement | null>(null);
   const [expanded, setExpanded] = useState<string | null>(null);
   const [guardValues, setGuardValues] = useState<Record<string, boolean>>({});
   const { copyToClipboard, isCopied } = useCopyToClipboard({
@@ -296,6 +385,10 @@ export default function SakubanStatechartSimulator({
 
   const simulating = chartMode === "simulate";
   const mermaid = buildStatechartMermaid(config, simulating ? activeStatePaths : undefined);
+  const edgeStatuses =
+    simulating && machineResult.ok && currentSnapshot
+      ? classifySimulationEdges(machineResult.machine, currentSnapshot, mermaid.edges, guardValues)
+      : null;
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- decorates rendered Pele SVG transition labels for interactive simulation mode
   useEffect(() => {
@@ -303,8 +396,8 @@ export default function SakubanStatechartSimulator({
     // Just after a redraw this still holds the replaced SVG; the new one follows in the next run.
     if (!svg?.isConnected) return;
     clearSimulationDecoration(svg);
-    if (!simulating) return;
-    decorateSimulationEdges(svg, mermaid.edges, activeStatePaths, guardValues, {
+    if (!simulating || !edgeStatuses) return;
+    decorateSimulationEdges(svg, mermaid.edges, edgeStatuses, {
       trigger: (event) => gt`Trigger ${event}`,
       blocked: (guard) => gt`Blocked by guard: ${guard}`,
     });
@@ -317,8 +410,12 @@ export default function SakubanStatechartSimulator({
     const target =
       targets.find((element) => element.getAttribute("data-sim-event") === refocusEvent) ??
       targets[0];
-    target?.focus({ preventScroll: true });
-  }, [simulating, mermaid.edges, activeStatePaths, guardValues, gt, svgApi]);
+    if (target) {
+      target.focus({ preventScroll: true });
+    } else {
+      resetButtonRef.current?.focus({ preventScroll: true });
+    }
+  }, [simulating, mermaid.edges, edgeStatuses, gt, svgApi, resetButtonRef]);
 
   if (!machineResult.ok) {
     return (
@@ -441,7 +538,13 @@ export default function SakubanStatechartSimulator({
         </ToggleGroup>
         <div className="flex items-center gap-1.5">
           {simulating ? (
-            <Button type="button" variant="outline" size="xs" onClick={handleReset}>
+            <Button
+              ref={resetButtonRef}
+              type="button"
+              variant="outline"
+              size="xs"
+              onClick={handleReset}
+            >
               <RotateCcwIcon />
               <T>Reset</T>
             </Button>
@@ -454,6 +557,7 @@ export default function SakubanStatechartSimulator({
                 variant="ghost-muted"
                 size="icon-xs"
                 aria-label={gt`Expand diagram`}
+                disabled={!svgApi}
                 onClick={() => svgApi?.expand()}
               />
             }
@@ -472,7 +576,7 @@ export default function SakubanStatechartSimulator({
           <MermaidDiagram
             source={mermaid.source}
             onExpand={setExpanded}
-            interactive={simulating}
+            interactive
             onSvgMount={setSvgApi}
           />
         </div>
@@ -509,6 +613,12 @@ export default function SakubanStatechartSimulator({
               </Button>
             </div>
           </div>
+
+          {activeSession.trace.length === 0 ? (
+            <p className="m-0 text-xs text-muted-foreground">
+              <T>Click a highlighted transition on the chart or an event below to simulate.</T>
+            </p>
+          ) : null}
 
           <div className="flex flex-col gap-1.5">
             <span className="text-xs font-medium text-muted-foreground">
@@ -595,11 +705,7 @@ export default function SakubanStatechartSimulator({
                 ))}
               </ol>
             </div>
-          ) : (
-            <p className="m-0 text-xs text-muted-foreground">
-              <T>Click a highlighted transition on the chart or an event below to simulate.</T>
-            </p>
-          )}
+          ) : null}
         </div>
       ) : null}
     </div>

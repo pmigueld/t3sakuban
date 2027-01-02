@@ -146,6 +146,7 @@ function graph(config: DeclarativeStatechart) {
     string,
     {
       rawEvent: string | null;
+      transitionIndex: number;
       guard: string | undefined;
       event: string;
       target: string;
@@ -174,12 +175,13 @@ function graph(config: DeclarativeStatechart) {
     edges.set(path, []);
     for (const [event, spec, rawEvent] of specs) {
       const items: readonly (string | DeclarativeTransition)[] = [spec].flat();
-      for (const item of items) {
+      for (const [transitionIndex, item] of items.entries()) {
         const transition = typeof item === "string" ? { target: item } : item;
         for (const target of strings(transition.target, "target")) {
           const destination = resolve(path, target);
           edges.get(path)?.push({
             rawEvent,
+            transitionIndex,
             guard: transition.guard,
             event: event + (transition.guard ? " [" + transition.guard + "]" : ""),
             target,
@@ -257,6 +259,7 @@ export interface StatechartMermaidEdge {
   readonly edgeIndex: number;
   readonly sourcePath: string;
   readonly event: string | null;
+  readonly transitionIndex: number;
   readonly guard?: string | undefined;
   readonly label: string;
 }
@@ -297,7 +300,7 @@ export function buildStatechartMermaid(
   }
   render("", config, "  ");
   for (const [path, transitions] of edges)
-    for (const { event, rawEvent, guard, destination } of transitions) {
+    for (const { event, rawEvent, transitionIndex, guard, destination } of transitions) {
       if (!destination) continue;
       const currentIndex = edgeIndex++;
       const label = safeLabel(event);
@@ -307,6 +310,7 @@ export function buildStatechartMermaid(
           edgeIndex: currentIndex,
           sourcePath: path,
           event: rawEvent,
+          transitionIndex,
           guard,
           label,
         });
