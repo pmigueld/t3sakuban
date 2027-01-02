@@ -120,7 +120,7 @@ export function SakubanDocumentView({
             className="flex scroll-mt-6 flex-col gap-5"
           >
             <div className="flex items-center gap-3 border-b border-border/70 pb-2">
-              <span dir="ltr" className="font-mono text-xs font-medium text-muted-foreground">
+              <span dir="ltr" className="font-mono text-xs font-medium text-foreground/70">
                 {chapter.path}
               </span>
             </div>
@@ -189,7 +189,7 @@ export function SakubanDocumentView({
                     className={cn(
                       "relative scroll-my-6 rounded-md px-3 py-2 transition-colors focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
                       isSelected && !isEditing && "bg-muted/25",
-                      isEditing && "rounded-lg bg-(--sakuban-paper-active) py-3 shadow-sm",
+                      isEditing && "rounded-lg bg-(--sakuban-paper-active) shadow-sm",
                     )}
                   >
                     {isEditing ? (

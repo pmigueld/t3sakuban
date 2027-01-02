@@ -183,12 +183,12 @@ export function SakubanSectionEditor({
     if (suggestions.length > 0) {
       if (event.key === "ArrowDown") {
         event.preventDefault();
-        setHighlightIdx((idx) => (idx + 1) % suggestions.length);
+        setHighlightIdx((activeSuggestionIdx + 1) % suggestions.length);
         return;
       }
       if (event.key === "ArrowUp") {
         event.preventDefault();
-        setHighlightIdx((idx) => (idx - 1 + suggestions.length) % suggestions.length);
+        setHighlightIdx((activeSuggestionIdx - 1 + suggestions.length) % suggestions.length);
         return;
       }
       if (event.key === "Enter" || event.key === "Tab") {
@@ -228,7 +228,7 @@ export function SakubanSectionEditor({
         onKeyDown={handleTitleKeyDown}
         placeholder={gt`Section title`}
         className={cn(
-          "w-full border-b border-transparent bg-transparent pb-0.5 text-foreground caret-primary outline-hidden transition-colors placeholder:text-muted-foreground/60 focus:border-primary/40",
+          "w-full border-b border-transparent bg-transparent pb-0.5 text-foreground caret-primary outline-none transition-colors placeholder:text-muted-foreground/60 focus:border-primary/40 focus-visible:outline-hidden",
           titleClassName ?? "text-base leading-snug font-semibold",
         )}
       />
@@ -258,7 +258,7 @@ export function SakubanSectionEditor({
           onKeyDown={handleBodyKeyDown}
           placeholder={gt`Write specification prose... Type [[ to link a section, diagram, or statechart.`}
           rows={4}
-          className="w-full resize-none bg-transparent font-mono text-xs leading-relaxed text-foreground/90 caret-primary outline-hidden placeholder:text-muted-foreground/50"
+          className="w-full resize-none bg-transparent font-mono text-xs leading-relaxed text-foreground/90 caret-primary outline-none placeholder:text-muted-foreground/50 focus-visible:outline-hidden"
         />
         {suggestions.length > 0 ? (
           <div
@@ -276,10 +276,8 @@ export function SakubanSectionEditor({
                 aria-selected={index === activeSuggestionIdx}
                 onMouseDown={(event) => event.preventDefault()}
                 onClick={() => insertWikilink(candidate)}
-                className={`flex w-full items-center justify-between gap-2 rounded px-2 py-1 text-start text-xs ${
-                  index === activeSuggestionIdx
-                    ? "bg-accent text-accent-foreground"
-                    : "text-foreground hover:bg-accent/60"
+                className={`flex w-full items-center justify-between gap-2 rounded px-2 py-1 text-start text-xs text-foreground ${
+                  index === activeSuggestionIdx ? "bg-foreground/10" : "hover:bg-foreground/5"
                 }`}
               >
                 <span className="flex min-w-0 items-center gap-1.5">
