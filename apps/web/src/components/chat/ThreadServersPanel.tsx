@@ -224,7 +224,7 @@ function ThreadServersList(props: ThreadServersPanelProps) {
                     )}
                   >
                     <span className="truncate text-sm font-medium leading-4 text-foreground/85">
-                      localhost:{server.port}
+                      {server.label ?? `localhost:${server.port}`}
                     </span>
                     <span className="truncate text-2xs font-normal leading-4 text-muted-foreground">
                       {[
@@ -234,10 +234,11 @@ function ThreadServersList(props: ThreadServersPanelProps) {
                               context: "a remote dev server reachable on this machine's port",
                             })`Forwarded to :${{ port: forward.localPort }}`
                           : null,
+                        server.label ? `localhost:${server.port}` : null,
                         server.terminal === null
                           ? gt({ context: "who started a dev server" })`Agent`
                           : gt({ context: "who started a dev server" })`Terminal`,
-                        server.processName,
+                        server.label ? null : server.processName,
                       ]
                         .filter(Boolean)
                         .join(" · ")}

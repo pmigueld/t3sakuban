@@ -1,6 +1,7 @@
 import { AuthTerminalOperateScope } from "@t3tools/contracts/auth";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { DesktopPortForward } from "@t3tools/contracts/ipc";
+import { discoveredLocalServerLabel } from "@t3tools/contracts/preview";
 import { useAtomValue } from "@effect/atom-react";
 import { useMessages, useGT } from "gt-react";
 import { CableIcon, ClipboardCopyIcon, ExternalLinkIcon, SquareIcon } from "lucide-react";
@@ -140,12 +141,13 @@ export function useCommandPalettePortForwardItem(input: {
     const environmentId = threadEnvironmentId;
     if (environmentId === null) break;
     if (findPortForward(forwards, environmentId, server.port)) continue;
+    const serverLabel = discoveredLocalServerLabel(server);
     startItems.push({
       kind: "action",
       value: `port-forward:start:${environmentId}:${server.port}`,
       title: gt`Forward localhost:${{ port: server.port }}`,
-      description: [labelOf(environmentId), server.processName].filter(Boolean).join(" · "),
-      searchTerms: [String(server.port), server.processName ?? "", "forward"],
+      description: [labelOf(environmentId), serverLabel].filter(Boolean).join(" · "),
+      searchTerms: [String(server.port), server.label ?? "", server.processName ?? "", "forward"],
       icon: <CableIcon className={ITEM_ICON_CLASS} />,
       run: () => start(environmentId, server.port),
     });

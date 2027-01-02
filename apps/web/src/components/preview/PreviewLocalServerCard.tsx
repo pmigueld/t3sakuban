@@ -1,4 +1,5 @@
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import { discoveredLocalServerLabel } from "@t3tools/contracts/preview";
 import { msg, useMessages } from "gt-react";
 
 import type { MessageResolver } from "../../i18n/messages";
@@ -29,6 +30,7 @@ export function PreviewLocalServerCard({ threadRef, server, disabled, onOpen }: 
 }
 
 function describeServer(server: PreviewableServer, resolve: MessageResolver): string {
-  if (server.processName) return server.processName;
+  const label = discoveredLocalServerLabel(server);
+  if (label) return label;
   return resolve(msg({ context: "a local server is listening on a port" })`Listening`);
 }

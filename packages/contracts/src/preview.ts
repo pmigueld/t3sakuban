@@ -349,6 +349,8 @@ export const DiscoveredLocalServer = Schema.Struct({
   port: LocalServerPort,
   url: Url,
   processName: Schema.NullOr(TrimmedNonEmptyString),
+  /** Short service label derived from the process command and working directory. Older servers omit it. */
+  label: Schema.optionalKey(Schema.NullOr(TrimmedNonEmptyString)),
   pid: Schema.NullOr(Schema.Int.check(Schema.isGreaterThan(0))),
   terminal: Schema.NullOr(
     Schema.Struct({
@@ -360,6 +362,12 @@ export const DiscoveredLocalServer = Schema.Struct({
   agent: Schema.optionalKey(Schema.NullOr(Schema.Struct({ threadId: ThreadId }))),
 });
 export type DiscoveredLocalServer = typeof DiscoveredLocalServer.Type;
+
+export function discoveredLocalServerLabel(
+  server: Pick<DiscoveredLocalServer, "label" | "processName">,
+): string | null {
+  return server.label ?? server.processName;
+}
 
 export const PreviewStopLocalServerInput = Schema.Struct({
   pid: PositiveInt,
