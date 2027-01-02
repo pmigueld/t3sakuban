@@ -364,8 +364,12 @@ export function SakubanColumnsCanvas({
       className="relative flex h-full min-h-0 flex-col bg-(--sakuban-desk) outline-none"
     >
       {showTrail && lineageTrail.length > 0 ? (
-        <div data-sakuban="trail-strip">
-          <nav aria-label={gt`Section lineage`} data-sakuban="trail">
+        <div data-sakuban="trail-strip" className="flex min-h-9 flex-none items-center px-3 pt-2">
+          <nav
+            aria-label={gt`Section lineage`}
+            data-sakuban="trail"
+            className="inline-flex max-w-full items-center overflow-x-auto rounded-full border border-border/70 bg-card px-1.5 py-0.5 text-2xs text-muted-foreground shadow-xs"
+          >
             {lineageTrail.map((step, index) => (
               <div key={step.ref} className="flex shrink-0 items-center gap-0.5">
                 {index > 0 ? <ChevronRightIcon className="size-3 opacity-50" /> : null}

@@ -251,10 +251,10 @@ export function SakubanSelectedModelsUsage({
                 className="size-3.5"
                 iconClassName="size-3.5"
               />
-              <span className="truncate text-xs font-medium text-foreground">
+              <span dir="auto" className="truncate text-xs font-medium text-foreground">
                 {group.entry.displayName}
               </span>
-              <span className="truncate text-2xs text-muted-foreground">
+              <span dir="auto" className="truncate text-2xs text-muted-foreground">
                 {group.modelLabels.join(", ")}
               </span>
             </div>

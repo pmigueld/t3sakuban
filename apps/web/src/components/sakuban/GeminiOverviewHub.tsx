@@ -10,6 +10,7 @@ import type { ThreadId } from "@t3tools/contracts/baseSchemas";
 import { resolveStoredRef, type SpecWorkspace } from "@t3tools/shared/sakuban";
 import { T, Var } from "gt-react";
 import {
+  AlertCircleIcon,
   ArrowUpRightIcon,
   BookOpenIcon,
   CheckCircle2Icon,
@@ -19,8 +20,12 @@ import {
   PlusIcon,
 } from "lucide-react";
 
+import { Alert, AlertAction, AlertDescription } from "~/components/ui/alert";
 import { Badge } from "~/components/ui/badge";
 import { Button } from "~/components/ui/button";
+import { Spinner } from "~/components/ui/spinner";
+import { textDirection } from "~/textDirection";
+import { SakubanThreadDot, useThreadModelLabel } from "./SakubanThreadStatus";
 
 export interface GeminiOverviewHubProps {
   readonly projectTitle: string;
@@ -39,14 +44,8 @@ export interface GeminiOverviewHubProps {
   readonly onOpenSpecChanges?: ((threadId: ThreadId) => void) | undefined;
 }
 
-function formatModelLabel(thread: EnvironmentThreadShell): string | null {
-  const model = thread.modelSelection.model.trim();
-  return model.length > 0 ? model : null;
-}
-
 function ThreadRow({
   thread,
-  tone,
   workspace,
   threadsBySection,
   onOpenBoard,
@@ -55,7 +54,6 @@ function ThreadRow({
   onOpenSpecChanges,
 }: {
   readonly thread: EnvironmentThreadShell;
-  readonly tone: "attention" | "working" | "neutral";
   readonly workspace: SpecWorkspace | null;
   readonly threadsBySection: ReadonlyMap<string, SakubanSectionThreads>;
   readonly onOpenBoard: (sectionRef?: string) => void;
@@ -73,21 +71,19 @@ function ThreadRow({
     resolvedRef && sectionBucket && sectionBucket.all.length >= 2
       ? sectionBucket.all.slice(0, 4).map((t) => t.id)
       : null;
-  const modelLabel = formatModelLabel(thread);
+  const modelLabel = useThreadModelLabel(thread);
   const drifted = isSpecThreadDrifted(thread, workspace);
   const steered = isSpecThreadSteered(thread);
-
-  const dotClass =
-    tone === "attention" ? "bg-warning" : tone === "working" ? "bg-info" : "bg-muted-foreground/50";
 
   return (
     <div className="flex items-center justify-between gap-3 rounded-lg border border-border/70 bg-card px-3.5 py-2.5 transition-colors hover:border-border">
       <div className="flex min-w-0 flex-1 items-center gap-2.5">
-        <span className={`size-2 shrink-0 rounded-full ${dotClass}`} aria-hidden="true" />
+        <SakubanThreadDot thread={thread} />
         <div className="flex min-w-0 flex-1 flex-col gap-1">
           <div className="flex min-w-0 items-center gap-2">
             <button
               type="button"
+              dir={textDirection(thread.title)}
               onClick={() => onOpenThread(thread.id)}
               className="truncate text-left text-sm font-medium text-foreground outline-none hover:underline focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
             >
@@ -95,15 +91,13 @@ function ThreadRow({
             </button>
             {drifted ? (
               onOpenSpecChanges ? (
-                <button
-                  type="button"
-                  onClick={() => onOpenSpecChanges(thread.id)}
-                  className="cursor-pointer rounded transition-opacity hover:opacity-85 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+                <Badge
+                  size="sm"
+                  variant="warning"
+                  render={<button type="button" onClick={() => onOpenSpecChanges(thread.id)} />}
                 >
-                  <Badge size="sm" variant="warning">
-                    <T>Spec changed</T>
-                  </Badge>
-                </button>
+                  <T>Spec changed</T>
+                </Badge>
               ) : (
                 <Badge size="sm" variant="warning">
                   <T>Spec changed</T>
@@ -188,7 +182,7 @@ export function GeminiOverviewHub({
     <div className="flex min-h-0 flex-1 overflow-y-auto scrollbar-gutter-both">
       <div className="mx-auto flex w-full max-w-5xl flex-col gap-6 px-6 py-6">
         <div className="flex flex-col gap-0.5">
-          <h1 className="truncate text-lg font-semibold tracking-tight text-foreground">
+          <h1 dir="auto" className="truncate text-lg font-semibold tracking-tight text-foreground">
             {projectTitle}
           </h1>
           <p className="text-xs text-muted-foreground">
@@ -199,8 +193,8 @@ export function GeminiOverviewHub({
           </p>
         </div>
 
-        <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
-          <div className="flex flex-col gap-6 lg:col-span-7">
+        <div className="grid grid-cols-1 gap-6 @3xl:grid-cols-12">
+          <div className="flex flex-col gap-6 @3xl:col-span-7">
             <section className="flex flex-col gap-2.5">
               <div className="flex items-center justify-between gap-2">
                 <h2 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
@@ -224,7 +218,6 @@ export function GeminiOverviewHub({
                     <ThreadRow
                       key={thread.id}
                       thread={thread}
-                      tone="attention"
                       workspace={workspace}
                       threadsBySection={threadsBySection}
                       onOpenBoard={onOpenBoard}
@@ -259,7 +252,6 @@ export function GeminiOverviewHub({
                     <ThreadRow
                       key={thread.id}
                       thread={thread}
-                      tone="working"
                       workspace={workspace}
                       threadsBySection={threadsBySection}
                       onOpenBoard={onOpenBoard}
@@ -287,7 +279,6 @@ export function GeminiOverviewHub({
                     <ThreadRow
                       key={thread.id}
                       thread={thread}
-                      tone="neutral"
                       workspace={workspace}
                       threadsBySection={threadsBySection}
                       onOpenBoard={onOpenBoard}
@@ -301,38 +292,42 @@ export function GeminiOverviewHub({
             ) : null}
           </div>
 
-          <aside className="flex flex-col gap-4 lg:col-span-5">
+          <aside className="flex flex-col gap-4 @3xl:col-span-5">
             {specPending && !workspace ? (
-              <div className="flex flex-col gap-3 rounded-xl border border-border/80 bg-card p-5">
+              <div className="flex flex-col gap-3 rounded-xl border border-border/60 bg-card p-4">
                 <div className="flex items-center gap-2 text-foreground">
                   <BookOpenIcon className="size-4 text-muted-foreground" />
                   <h2 className="text-sm font-semibold">
                     <T>Living Spec</T>
                   </h2>
                 </div>
-                <p className="text-xs text-muted-foreground">
+                <p className="flex items-center gap-2 text-xs text-muted-foreground">
+                  <Spinner size="xs" tone="muted" />
                   <T>Loading project spec…</T>
                 </p>
               </div>
             ) : specError && !workspace ? (
-              <div className="flex flex-col gap-3 rounded-xl border border-border/80 bg-card p-5">
+              <div className="flex flex-col gap-3 rounded-xl border border-border/60 bg-card p-4">
                 <div className="flex items-center gap-2 text-foreground">
                   <BookOpenIcon className="size-4 text-muted-foreground" />
                   <h2 className="text-sm font-semibold">
                     <T>Living Spec</T>
                   </h2>
                 </div>
-                <p className="text-xs text-destructive-foreground">{specError}</p>
-                {onRefreshSpec ? (
-                  <div>
-                    <Button size="xs" variant="outline" onClick={onRefreshSpec}>
-                      <T>Retry</T>
-                    </Button>
-                  </div>
-                ) : null}
+                <Alert size="compact" variant="error">
+                  <AlertCircleIcon />
+                  <AlertDescription>{specError}</AlertDescription>
+                  {onRefreshSpec ? (
+                    <AlertAction>
+                      <Button size="xs" variant="outline" onClick={onRefreshSpec}>
+                        <T>Retry</T>
+                      </Button>
+                    </AlertAction>
+                  ) : null}
+                </Alert>
               </div>
             ) : hasSpec ? (
-              <div className="flex flex-col gap-3 rounded-xl border border-border bg-card p-4">
+              <div className="flex flex-col gap-3 rounded-xl border border-border/60 bg-card p-4">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex min-w-0 items-center gap-2">
                     <BookOpenIcon className="size-4 shrink-0 text-muted-foreground" />
@@ -373,7 +368,7 @@ export function GeminiOverviewHub({
                       className="flex items-center justify-between gap-3 px-3 py-2.5 text-left outline-none transition-colors hover:bg-accent/50 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
                     >
                       <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-                        <span className="truncate text-xs font-medium text-foreground">
+                        <span dir="auto" className="truncate text-xs font-medium text-foreground">
                           {chapter.title}
                         </span>
                         <span
@@ -403,7 +398,7 @@ export function GeminiOverviewHub({
                 </div>
               </div>
             ) : (
-              <div className="flex flex-col gap-3 rounded-xl border border-border/80 bg-card p-5">
+              <div className="flex flex-col gap-3 rounded-xl border border-border/60 bg-card p-4">
                 <div className="flex items-center gap-2 text-foreground">
                   <BookOpenIcon className="size-4 text-muted-foreground" />
                   <h2 className="text-sm font-semibold">

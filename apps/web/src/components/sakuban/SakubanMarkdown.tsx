@@ -13,6 +13,7 @@ import { GitForkIcon, ShapesIcon } from "lucide-react";
 import { createContext, useContext, type ReactNode } from "react";
 
 import { createMarkdownRenderer } from "~/components/chat/markdownRenderer";
+import { textDirection } from "~/textDirection";
 
 import "./sakubanCanvas.css";
 
@@ -105,7 +106,7 @@ function SakubanWikiLink({
 
   if (!ctx) {
     return (
-      <span data-sakuban="wikilink" data-broken="true">
+      <span dir="auto" data-sakuban="wikilink" data-broken="true">
         {children}
       </span>
     );
@@ -118,6 +119,7 @@ function SakubanWikiLink({
     return (
       <button
         type="button"
+        dir="auto"
         data-sakuban="wikilink"
         onClick={(event) => {
           event.preventDefault();
@@ -145,7 +147,7 @@ function SakubanWikiLink({
         }}
       >
         <Icon aria-hidden />
-        <span>{auto ? resolved.name : children}</span>
+        <span dir="auto">{auto ? resolved.name : children}</span>
       </button>
     );
   }
@@ -158,6 +160,7 @@ function SakubanWikiLink({
       return (
         <button
           type="button"
+          dir="auto"
           data-sakuban="wikilink"
           onClick={(event) => {
             event.preventDefault();
@@ -172,7 +175,7 @@ function SakubanWikiLink({
   }
 
   return (
-    <span data-sakuban="wikilink" data-broken="true">
+    <span dir="auto" data-sakuban="wikilink" data-broken="true">
       {children}
     </span>
   );
@@ -258,7 +261,7 @@ export function SakubanMarkdown({
     <SakubanMarkdownContext.Provider
       value={{ workspace, chapterKey, sectionRef, onSelectSection, onOpenArtifact }}
     >
-      <div data-sakuban="prose" className={className}>
+      <div dir={textDirection(text)} data-sakuban="prose" className={className}>
         {blockRenderer.element(entry)}
       </div>
     </SakubanMarkdownContext.Provider>

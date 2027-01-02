@@ -4,7 +4,9 @@ import { Plural, T, useGT, useMessages, Var } from "gt-react";
 import { CornerDownLeftIcon, SearchIcon, XIcon } from "lucide-react";
 import { useEffect, useId, useRef, useState } from "react";
 
+import { Button } from "~/components/ui/button";
 import { CommandDialog, CommandDialogPopup } from "~/components/ui/command";
+import { InputGroup, InputGroupAddon, InputGroupInput } from "~/components/ui/input-group";
 import { Kbd } from "~/components/ui/kbd";
 import { cn, isMacPlatform } from "~/lib/utils";
 import { isEditableTarget } from "./sakubanKeys";
@@ -90,22 +92,19 @@ export function SakubanSearchInput({
 
   return (
     <>
-      <button
+      <Button
+        variant="outline"
+        size="xs"
         type="button"
         onClick={() => {
           setOpen(true);
           setActiveIndex(0);
         }}
-        className="flex h-7 w-full max-w-64 min-w-36 items-center gap-1.5 rounded-md border border-border/70 bg-muted/40 px-2 text-xs text-muted-foreground transition-colors hover:bg-muted/70 hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
       >
-        <SearchIcon className="size-3.5 shrink-0" />
-        <span className="truncate">
-          <T>Search sections…</T>
-        </span>
-        <Kbd aria-hidden className="ms-auto shrink-0">
-          {shortcutHint}
-        </Kbd>
-      </button>
+        <SearchIcon />
+        <T>Search sections…</T>
+        <Kbd aria-hidden>{shortcutHint}</Kbd>
+      </Button>
 
       {workspace ? (
         <CommandDialog
@@ -117,61 +116,65 @@ export function SakubanSearchInput({
         >
           <CommandDialogPopup aria-label={gt`Find section`} className="max-w-lg">
             <div className="flex items-center gap-2 border-b border-border/70 px-3 py-2.5">
-              <SearchIcon className="size-4 shrink-0 text-muted-foreground" />
-              <input
-                ref={inputRef}
-                type="text"
-                role="combobox"
-                aria-expanded={true}
-                aria-autocomplete="list"
-                aria-controls={listboxId}
-                aria-activedescendant={
-                  matches.length > 0 ? `${listboxId}-opt-${clampedIndex}` : undefined
-                }
-                aria-label={gt`Search sections`}
-                placeholder={gt`Search sections…`}
-                value={query}
-                onChange={(event) => {
-                  setQuery(event.target.value);
-                  setActiveIndex(0);
-                }}
-                onKeyDown={(event) => {
-                  if (event.nativeEvent.isComposing) return;
-                  if (event.key === "ArrowDown") {
-                    event.preventDefault();
-                    if (matches.length > 0) {
-                      setActiveIndex((prev) => (prev + 1) % matches.length);
-                    }
-                  } else if (event.key === "ArrowUp") {
-                    event.preventDefault();
-                    if (matches.length > 0) {
-                      setActiveIndex((prev) => (prev - 1 + matches.length) % matches.length);
-                    }
-                  } else if (event.key === "Enter") {
-                    event.preventDefault();
-                    const target = matches[clampedIndex];
-                    if (target) handleSelect(target.ref);
+              <InputGroup>
+                <InputGroupAddon align="inline-start">
+                  <SearchIcon />
+                </InputGroupAddon>
+                <InputGroupInput
+                  ref={inputRef}
+                  type="text"
+                  role="combobox"
+                  aria-expanded={true}
+                  aria-autocomplete="list"
+                  aria-controls={listboxId}
+                  aria-activedescendant={
+                    matches.length > 0 ? `${listboxId}-opt-${clampedIndex}` : undefined
                   }
-                }}
-                className="min-w-0 flex-1 bg-transparent text-sm text-foreground outline-none placeholder:text-muted-foreground"
-              />
-              {query.length > 0 ? (
-                <button
-                  type="button"
-                  aria-label={gt`Clear search`}
-                  onClick={() => {
-                    setQuery("");
+                  aria-label={gt`Search sections`}
+                  placeholder={gt`Search sections…`}
+                  value={query}
+                  onChange={(event) => {
+                    setQuery(event.target.value);
                     setActiveIndex(0);
-                    inputRef.current?.focus();
                   }}
-                  className="inline-flex size-5 shrink-0 items-center justify-center rounded text-muted-foreground hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
-                >
-                  <XIcon className="size-3.5" />
-                </button>
-              ) : null}
-              <Kbd aria-hidden className="shrink-0">
-                Esc
-              </Kbd>
+                  onKeyDown={(event) => {
+                    if (event.nativeEvent.isComposing) return;
+                    if (event.key === "ArrowDown") {
+                      event.preventDefault();
+                      if (matches.length > 0) {
+                        setActiveIndex((prev) => (prev + 1) % matches.length);
+                      }
+                    } else if (event.key === "ArrowUp") {
+                      event.preventDefault();
+                      if (matches.length > 0) {
+                        setActiveIndex((prev) => (prev - 1 + matches.length) % matches.length);
+                      }
+                    } else if (event.key === "Enter") {
+                      event.preventDefault();
+                      const target = matches[clampedIndex];
+                      if (target) handleSelect(target.ref);
+                    }
+                  }}
+                />
+                {query.length > 0 ? (
+                  <InputGroupAddon align="inline-end">
+                    <Button
+                      size="icon-micro"
+                      variant="ghost-muted"
+                      type="button"
+                      aria-label={gt`Clear search`}
+                      onClick={() => {
+                        setQuery("");
+                        setActiveIndex(0);
+                        inputRef.current?.focus();
+                      }}
+                    >
+                      <XIcon />
+                    </Button>
+                  </InputGroupAddon>
+                ) : null}
+              </InputGroup>
+              <Kbd aria-hidden>Esc</Kbd>
             </div>
 
             <div
@@ -210,7 +213,9 @@ export function SakubanSearchInput({
                       )}
                     >
                       <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-                        <span className="truncate text-sm font-medium">{section.title}</span>
+                        <span dir="auto" className="truncate text-sm font-medium">
+                          {section.title}
+                        </span>
                         {chapter ? (
                           <span
                             dir="ltr"
@@ -220,7 +225,7 @@ export function SakubanSearchInput({
                           </span>
                         ) : null}
                         {snippet ? (
-                          <span className="truncate text-2xs text-muted-foreground/90">
+                          <span dir="auto" className="truncate text-2xs text-muted-foreground/90">
                             {snippet}
                           </span>
                         ) : null}

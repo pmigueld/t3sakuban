@@ -12,6 +12,8 @@ import {
   type ComponentProps,
   type Ref,
 } from "react";
+import { SakubanArtifactLoading } from "./SakubanArtifactShell";
+import { SakubanInlineAlert } from "./SakubanAuxPanel";
 
 // Point Excalidraw at the self-hosted font assets emitted by excalidrawFontsPlugin()
 // before the component mounts so Electron CSP never blocks CDN font requests.
@@ -246,25 +248,27 @@ export default function SakubanExcalidrawCanvas({
 
   if (loadState.status === "loading" || loadState.key !== diagramKey) {
     return (
-      <div className="flex h-full min-h-80 w-full items-center justify-center text-xs text-muted-foreground">
-        <T>Loading diagram…</T>
+      <div className="flex h-full min-h-80 w-full flex-col">
+        <SakubanArtifactLoading label={gt`Loading diagram…`} />
       </div>
     );
   }
-
   if (loadState.status === "error") {
     return (
-      <div
-        role="alert"
-        className="flex h-full min-h-80 w-full items-center justify-center p-6 text-xs text-destructive"
-      >
-        <T>
-          Unable to load diagram: <Var>{loadState.message}</Var>
-        </T>
+      <div className="flex h-full min-h-80 w-full items-center justify-center p-6">
+        <div className="max-w-md">
+          <SakubanInlineAlert
+            variant="error"
+            message={
+              <T>
+                Unable to load diagram: <Var>{loadState.message}</Var>
+              </T>
+            }
+          />
+        </div>
       </div>
     );
   }
-
   return (
     <div className="h-full min-h-80 w-full">
       <Excalidraw

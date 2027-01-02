@@ -35,6 +35,7 @@ import { cn } from "~/lib/utils";
 import { useEnvironmentQuery } from "~/state/query";
 import { sakubanEnvironment, threadSpecProposalsAtom } from "~/state/sakuban";
 import { useAtomCommand } from "~/state/use-atom-command";
+import { SakubanInlineAlert } from "./SakubanAuxPanel";
 import { useDeclinedProposals } from "./sakubanProposals";
 
 const KIND_LABELS = {
@@ -275,6 +276,7 @@ function ProposalItem({
   const merged =
     proposal.kind === "change" ? merge(proposal.base, proposal.current, proposal.proposed) : null;
   const conflicts = merged !== null && !merged.clean ? merged.conflicts : null;
+  const titleIsPath = proposal.title === proposal.path;
   const removes = proposal.kind === "remove" || proposal.kind === "remove-chapter";
 
   return (
@@ -283,11 +285,17 @@ function ProposalItem({
         <Badge size="sm" variant="secondary">
           {m((isStatechart(proposal.path) ? STATECHART_KIND_LABELS : KIND_LABELS)[proposal.kind])}
         </Badge>
-        <span dir="auto" className="min-w-0 truncate text-xs font-medium text-foreground">
+        <span
+          dir={titleIsPath ? "ltr" : "auto"}
+          className={cn(
+            "min-w-0 truncate text-xs font-medium text-foreground",
+            titleIsPath && "font-mono",
+          )}
+        >
           {proposal.title}
         </span>
-        {proposal.title === proposal.path ? null : (
-          <span className="min-w-0 truncate font-mono text-2xs text-muted-foreground">
+        {titleIsPath ? null : (
+          <span dir="ltr" className="min-w-0 truncate font-mono text-2xs text-muted-foreground">
             {proposal.path}
           </span>
         )}
@@ -376,7 +384,9 @@ export function SakubanProposalReview({
   const [applyingId, setApplyingId] = useState<string | null>(null);
 
   if (query.data === null && query.error !== null) {
-    return <p className="text-xs text-destructive-foreground">{query.error}</p>;
+    return (
+      <SakubanInlineAlert variant="error" message={query.error} onRetry={() => query.refresh()} />
+    );
   }
   if (query.data === null && query.isPending) {
     return (

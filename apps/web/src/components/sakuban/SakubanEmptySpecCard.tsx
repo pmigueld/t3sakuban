@@ -3,6 +3,8 @@ import { BotIcon, FileTextIcon } from "lucide-react";
 import { useState } from "react";
 
 import { Button } from "~/components/ui/button";
+import { Input } from "~/components/ui/input";
+import { Textarea } from "~/components/ui/textarea";
 
 export interface SakubanEmptySpecCardProps {
   readonly specDir?: string | null;
@@ -41,7 +43,7 @@ export function SakubanEmptySpecCard({
 
   return (
     <div className="flex h-full items-center justify-center p-6">
-      <div className="flex w-full max-w-lg flex-col gap-4 rounded-xl border border-border bg-card p-6 shadow-sm">
+      <div className="flex w-full max-w-lg flex-col gap-4 rounded-xl border border-border/60 bg-card p-6 shadow-sm">
         <div className="flex items-start gap-3">
           <div className="flex size-9 shrink-0 items-center justify-center rounded-lg border border-border bg-muted/40 text-muted-foreground">
             <FileTextIcon className="size-4" />
@@ -68,14 +70,13 @@ export function SakubanEmptySpecCard({
               {filenamePreview}
             </span>
           </div>
-          <input
+          <Input
             id="sakuban-first-title"
             type="text"
             value={title}
             disabled={saving || !canWrite}
             onChange={(event) => setTitle(event.target.value)}
             placeholder={gt`Overview`}
-            className="w-full rounded-md border border-input bg-background px-3 py-1.5 text-sm text-foreground outline-none focus:border-ring focus:ring-2 focus:ring-ring/20 focus:ring-inset"
           />
         </div>
 
@@ -83,14 +84,13 @@ export function SakubanEmptySpecCard({
           <label htmlFor="sakuban-first-body" className="text-xs font-medium text-foreground">
             <T>Opening notes (optional)</T>
           </label>
-          <textarea
+          <Textarea
             id="sakuban-first-body"
             value={body}
             disabled={saving || !canWrite}
             onChange={(event) => setBody(event.target.value)}
             placeholder={gt`Goals, constraints, or architecture summary…`}
             rows={4}
-            className="w-full resize-none rounded-md border border-input bg-background px-3 py-2 font-mono text-xs leading-relaxed text-foreground outline-none focus:border-ring focus:ring-2 focus:ring-ring/20 focus:ring-inset"
           />
         </div>
 

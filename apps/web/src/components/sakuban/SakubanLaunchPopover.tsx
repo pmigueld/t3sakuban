@@ -28,6 +28,7 @@ import { resolveProviderInstanceInitials, shouldShowInstanceBadge } from "~/prov
 import { sakubanEnvironment } from "~/state/sakuban";
 import { serverEnvironment } from "~/state/server";
 import { useAtomCommand } from "~/state/use-atom-command";
+import { SakubanPanelHeader } from "./SakubanAuxPanel";
 import { useSakubanModels } from "./sakubanModels";
 import { SakubanHostResourceSummary, SakubanSelectedModelsUsage } from "./SakubanRunTelemetry";
 
@@ -203,17 +204,18 @@ export function SakubanLaunchPopover({
       data-sakuban="run-panel"
       className="flex h-full min-h-0 flex-1 flex-col overflow-hidden bg-background focus:outline-none"
     >
-      <div className="flex shrink-0 items-center justify-between gap-2 border-b border-border/60 px-4 py-3">
-        <div className="flex min-w-0 items-center gap-1.5">
-          <PlayIcon className="size-3.5 shrink-0 text-muted-foreground" />
-          <h2 className="min-w-0 truncate text-sm font-semibold text-foreground">
-            <T context="verb, start agents on this spec section">Run</T> · {displayTitle}
-          </h2>
-        </div>
-        <Button size="icon-xs" variant="ghost-muted" aria-label={gt`Close`} onClick={onClose}>
-          <XIcon />
-        </Button>
-      </div>
+      <SakubanPanelHeader
+        title={
+          <span className="flex min-w-0 items-center gap-1.5">
+            <PlayIcon className="size-3.5 shrink-0 text-muted-foreground" />
+            <span className="min-w-0 truncate">
+              <T context="verb, start agents on this spec section">Run</T> ·{" "}
+              <bdi>{displayTitle}</bdi>
+            </span>
+          </span>
+        }
+        onClose={onClose}
+      />
 
       <div className="flex shrink-0 flex-col gap-2.5 border-b border-border/60 px-4 py-3">
         <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
@@ -310,15 +312,16 @@ export function SakubanLaunchPopover({
                       <span className="shrink-0 text-muted-foreground">· {item.effortLabel}</span>
                     ) : null}
                   </button>
-                  <button
+                  <Button
                     type="button"
+                    size="icon-tiny"
+                    variant="ghost-muted"
                     disabled={controlsDisabled}
-                    onClick={() => handleRemoveModel(item.key)}
                     aria-label={gt`Remove ${{ model: accessibleModelName }}`}
-                    className="inline-flex size-4 shrink-0 items-center justify-center rounded-sm text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-40"
+                    onClick={() => handleRemoveModel(item.key)}
                   >
-                    <XIcon className="size-3" />
-                  </button>
+                    <XIcon />
+                  </Button>
                 </span>
               );
             })}

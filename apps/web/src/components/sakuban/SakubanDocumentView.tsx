@@ -2,6 +2,7 @@ import { getSection, type SpecArtifactKind, type SpecWorkspace } from "@t3tools/
 import { useEffect, useRef } from "react";
 
 import { cn } from "~/lib/utils";
+import { textDirection } from "~/textDirection";
 import { focusIfNothingFocused, isControlActivation, isOwnClick } from "./sakubanKeys";
 import { SakubanInlineMarkdown, SakubanMarkdown } from "./SakubanMarkdown";
 import { SakubanSectionEditor } from "./SakubanSectionEditor";
@@ -201,7 +202,10 @@ export function SakubanDocumentView({
                       />
                     ) : (
                       <>
-                        <h2 className={cn("mb-1.5", headingClass(section.level))}>
+                        <h2
+                          dir={textDirection(section.title)}
+                          className={cn("mb-1.5", headingClass(section.level))}
+                        >
                           <SakubanInlineMarkdown
                             text={section.title}
                             workspace={workspace}

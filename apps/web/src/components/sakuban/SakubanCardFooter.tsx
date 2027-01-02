@@ -14,6 +14,7 @@ import { useState } from "react";
 
 import { Button } from "~/components/ui/button";
 import { Kbd } from "~/components/ui/kbd";
+import { Badge } from "~/components/ui/badge";
 import { SharedTooltipTrigger } from "~/components/ui/shared-tooltip";
 import { cn } from "~/lib/utils";
 import { sakubanEnvironment, specEditsAtom, useSakubanThreadTelemetry } from "~/state/sakuban";
@@ -73,18 +74,20 @@ function ThreadRow({
           ) : null}
           <SakubanRunMetrics thread={thread} telemetry={telemetry} variant="compact" />
         </button>
-        <SharedTooltipTrigger
-          render={
-            <button
-              type="button"
-              onClick={onInspectSpecChange}
-              className="ms-auto shrink-0 rounded px-1.5 py-0.5 font-medium text-warning-foreground outline-none transition-colors hover:bg-warning/15 hover:underline focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
-            />
-          }
-          label={<T>View what changed in the spec</T>}
-        >
-          <T context="the spec was edited after this run started">Spec changed</T>
-        </SharedTooltipTrigger>
+        <span className="ms-auto shrink-0">
+          <SharedTooltipTrigger
+            render={
+              <Badge
+                size="sm"
+                variant="warning"
+                render={<button type="button" onClick={onInspectSpecChange} />}
+              />
+            }
+            label={<T>View what changed in the spec</T>}
+          >
+            <T context="the spec was edited after this run started">Spec changed</T>
+          </SharedTooltipTrigger>
+        </span>
       </div>
     );
   }

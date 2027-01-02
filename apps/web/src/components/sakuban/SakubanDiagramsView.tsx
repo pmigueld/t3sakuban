@@ -30,7 +30,19 @@ import {
 import { resolveAssetUrl } from "~/assets/assetUrls";
 import { joinHostPath } from "~/components/files/filePath";
 import { useFileUrl } from "~/components/files/useFileUrl";
-import { Badge } from "~/components/ui/badge";
+import { ShapesIcon, PlusIcon, ExternalLinkIcon, SaveIcon, Trash2Icon } from "lucide-react";
+import { SharedTooltipTrigger } from "~/components/ui/shared-tooltip";
+import { useCopyToClipboard } from "~/hooks/useCopyToClipboard";
+import {
+  SakubanArtifactRail,
+  SakubanArtifactHeader,
+  SakubanArtifactEmpty,
+  SakubanArtifactConflictBanner,
+  SakubanArtifactLoading,
+  SakubanSaveShortcutKbd,
+  type SakubanArtifactSaveStatus,
+} from "./SakubanArtifactShell";
+import { SakubanInlineAlert } from "./SakubanAuxPanel";
 import { Button } from "~/components/ui/button";
 import { toastManager } from "~/components/ui/toast";
 import { requestConfirmDialog } from "~/confirmDialog";
@@ -77,6 +89,7 @@ export interface SakubanDiagramsViewProps {
   readonly workspaceRoot: string;
   readonly specDir: string;
   readonly workspace: SpecWorkspace;
+  readonly railOpen?: boolean | undefined;
   readonly selectedPath: string | null;
   readonly returnToSectionRef?: string | null | undefined;
   readonly canWrite: boolean;
@@ -164,6 +177,7 @@ export function SakubanDiagramsView(props: SakubanDiagramsViewProps) {
 }
 
 function DiagramSession({
+  railOpen = true,
   environmentId,
   projectId,
   workspaceRoot,
@@ -171,7 +185,7 @@ function DiagramSession({
   workspace,
   path,
   diagrams,
-  returnToSectionRef,
+  returnToSectionRef = null,
   canWrite,
   onSelectPath,
   onNavigateToSection,
@@ -384,17 +398,17 @@ function DiagramSession({
       onSelectPath(next);
     });
   }
-  async function copyLink() {
+  const { copyToClipboard, isCopied } = useCopyToClipboard({
+    onError: () => {
+      toastManager.add({ type: "error", title: gt`Could not copy wikilink` });
+    },
+  });
+  function handleCopyWikilink() {
     if (!path) return;
     const target = active
       ? artifactWikilinkTarget(workspace, active)
       : `diagram:${path.replace(/^diagrams\//i, "").replace(/(?:\.excalidraw)?\.png$/i, "")}`;
-    try {
-      await navigator.clipboard.writeText(`[[${target}|${name}]]`);
-      toastManager.add({ type: "success", title: gt`Wikilink copied` });
-    } catch {
-      toastManager.add({ type: "error", title: gt`Could not copy wikilink` });
-    }
+    copyToClipboard(`[[${target}|${name}]]`);
   }
   async function remove() {
     if (!path || !(await requestConfirmDialog(gt`Delete ${name}?`, { variant: "destructive" })))
@@ -442,227 +456,200 @@ function DiagramSession({
   const key = `${environmentId}:${projectId}:${path}:${source.nonce}`;
   const items =
     path && !active ? [...diagrams, { path, name, width: null, height: null }] : diagrams;
+  const status: SakubanArtifactSaveStatus =
+    source.hash && !url
+      ? loadError || !readable
+        ? "error"
+        : "loading"
+      : saving
+        ? "saving"
+        : session.kind === "conflict"
+          ? "conflict"
+          : session.kind === "clean" && session.savedHash
+            ? "clean"
+            : "dirty";
+  const loading = (
+    <div className="flex h-full flex-col">
+      <SakubanArtifactLoading label={gt`Loading diagram…`} />
+    </div>
+  );
   return (
     <div className="flex min-h-0 flex-1 overflow-hidden">
-      <aside className="flex w-64 shrink-0 flex-col border-r border-border/60">
-        {returnToSectionRef && (
-          <Button
-            variant="ghost"
-            size="sm"
-            disabled={deleting}
-            onClick={() => onNavigateToSection(returnToSectionRef)}
-          >
-            <T>Back to card</T>
-          </Button>
-        )}
-        <div className="flex items-center gap-2 p-3 text-sm font-medium">
-          <T>Diagrams</T>
-          <Badge variant="secondary">{items.length}</Badge>
-          {canWrite && (
-            <Button
-              className="ml-auto"
-              size="sm"
-              variant="outline"
-              onClick={() => {
-                setIsCreating((prev) => !prev);
-                setNewName("");
-              }}
-            >
-              <T>+ New</T>
-            </Button>
-          )}
-        </div>
-        {isCreating && canWrite ? (
-          <form
-            className="flex flex-col gap-1.5 border-b border-border/60 bg-muted/30 p-2.5"
-            onSubmit={(event) => {
-              event.preventDefault();
-              handleCreateSubmit();
-            }}
-          >
-            <input
-              type="text"
-              autoFocus
-              value={newName}
-              onChange={(event) => setNewName(event.target.value)}
-              placeholder={gt`e.g. checkout-arch`}
-              aria-label={gt`New diagram name`}
-              className="w-full rounded-sm border border-border bg-background px-2 py-1 text-xs outline-none focus:border-ring"
-            />
-            <div className="flex items-center justify-end gap-1">
-              <Button
-                type="button"
-                variant="ghost"
-                size="xs"
-                onClick={() => {
-                  setIsCreating(false);
-                  setNewName("");
-                }}
-              >
-                <T>Cancel</T>
-              </Button>
-              <Button type="submit" size="xs">
-                <T>Create</T>
-              </Button>
-            </div>
-          </form>
-        ) : null}
-        <div className="min-h-0 flex-1 overflow-auto px-2">
-          {items.map((item) => (
-            <Button
-              key={item.path}
-              variant={path === item.path ? "secondary" : "ghost"}
-              aria-pressed={path === item.path}
-              className="w-full justify-start"
-              onClick={() => void navigate(() => onSelectPath(item.path))}
-            >
-              <span className="truncate">{item.name}</span>
-              {item.width && item.height ? (
-                <span className="ml-auto text-xs text-muted-foreground">
-                  {item.width}×{item.height}
-                </span>
-              ) : null}
-            </Button>
-          ))}
-        </div>
-        {path && (
-          <div className="max-h-[40%] overflow-auto border-t border-border/60 p-3 text-xs">
-            <h3 className="mb-2 font-medium">
-              <T>Referenced by</T>
-            </h3>
-            {findArtifactBacklinks(workspace, "diagram", path).map((section) => (
-              <Button
-                key={section.ref}
-                size="sm"
-                variant="ghost"
-                className="w-full justify-start"
-                disabled={deleting}
-                onClick={() => onNavigateToSection(section.ref)}
-              >
-                <span className="truncate">{section.title}</span>
-              </Button>
-            ))}
-            <Button size="sm" variant="outline" className="mt-2" onClick={() => void copyLink()}>
-              <T>Copy wikilink</T>
-            </Button>
-          </div>
-        )}
-      </aside>
-      <main className="flex min-h-0 min-w-0 flex-1 flex-col">
+      <SakubanArtifactRail
+        open={railOpen || (isCreating && !path)}
+        ariaLabel={gt`Diagrams`}
+        resizeLabel={gt`Resize diagrams panel`}
+        title={gt`Diagrams`}
+        count={items.length}
+        returnToSectionRef={returnToSectionRef}
+        returnDisabled={deleting}
+        onNavigateToSection={onNavigateToSection}
+        canWrite={canWrite}
+        isCreating={isCreating}
+        onToggleCreating={() => {
+          setIsCreating((prev) => !prev);
+          setNewName("");
+        }}
+        createPlaceholder={gt`e.g. checkout-arch`}
+        createAriaLabel={gt`New diagram name`}
+        createValue={newName}
+        onCreateValueChange={setNewName}
+        onCreateSubmit={handleCreateSubmit}
+        onCreateCancel={() => {
+          setIsCreating(false);
+          setNewName("");
+        }}
+        items={items.map((item) => ({
+          path: item.path,
+          label: item.name,
+          trailing: item.width && item.height ? `${item.width}×${item.height}` : null,
+        }))}
+        itemIcon={<ShapesIcon />}
+        activePath={path}
+        onSelectPath={(nextPath) => void navigate(() => onSelectPath(nextPath))}
+        emptyListMessage={gt`No diagrams yet.`}
+        activeArtifactSelected={Boolean(path)}
+        backlinks={path ? findArtifactBacklinks(workspace, "diagram", path) : []}
+        backlinksDisabled={deleting}
+        onCopyWikilink={handleCopyWikilink}
+        copiedWikilink={isCopied}
+      />
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
         {!path ? (
-          <div className="m-auto flex flex-col items-center gap-3 text-sm text-muted-foreground">
-            <T>No diagrams yet</T>
-            {canWrite && (
-              <Button
-                onClick={() => {
-                  setIsCreating(true);
-                  setNewName("");
-                }}
-              >
-                <T>New diagram</T>
-              </Button>
-            )}
-          </div>
-        ) : (
-          <>
-            <div className="flex flex-wrap items-center gap-2 border-b border-border/60 p-2">
-              <div className="min-w-0 flex-1">
-                <div className="truncate text-sm font-medium">{name}</div>
-                <div className="truncate text-xs text-muted-foreground">{path}</div>
-              </div>
-              <Badge variant="secondary">
-                {saving
-                  ? gt`Saving…`
-                  : session.kind === "conflict"
-                    ? gt`Conflict`
-                    : session.kind === "clean" && session.savedHash
-                      ? gt`Saved`
-                      : gt`Unsaved`}
-              </Badge>
-              {canWrite && (
+          <SakubanArtifactEmpty
+            icon={<ShapesIcon />}
+            title={gt`No diagrams yet`}
+            description={gt`Sketch free-form architecture and system flows with Excalidraw and link them directly inside spec cards.`}
+            action={
+              canWrite ? (
                 <Button
+                  type="button"
                   size="sm"
-                  disabled={session.kind !== "dirty" || deleting}
-                  onClick={() => void controller.flush()}
-                >
-                  <T>Save</T>
-                  <kbd>⌘S</kbd>
-                </Button>
-              )}
-              {session.savedHash && editors.length > 0 && (
-                <Button
-                  size="sm"
-                  variant="outline"
-                  onClick={async () => {
-                    const result = await openEditor(joinHostPath(workspaceRoot, relativePath), {
-                      exactPath: true,
-                    });
-                    if (result._tag === "Failure")
-                      toastManager.add({
-                        type: "error",
-                        title: atomCommandFailureMessage(result, messages),
-                      });
+                  onClick={() => {
+                    setIsCreating(true);
+                    setNewName("");
                   }}
                 >
-                  {openInEditorMenuLabel(preferred, messages)}
+                  <PlusIcon />
+                  <T>New diagram</T>
                 </Button>
-              )}
-              {canWrite && (
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  disabled={deleting || saving}
-                  onClick={() => void remove()}
-                >
-                  <T>Delete</T>
-                </Button>
-              )}
-            </div>
+              ) : undefined
+            }
+          />
+        ) : (
+          <>
+            <SakubanArtifactHeader
+              icon={<ShapesIcon />}
+              title={name}
+              displayPath={relativePath}
+              status={status}
+              actions={
+                <>
+                  {canWrite && (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="xs"
+                      disabled={session.kind !== "dirty" || saving || deleting}
+                      onClick={() => void controller.flush()}
+                    >
+                      <SaveIcon />
+                      <T>Save</T>
+                      <SakubanSaveShortcutKbd />
+                    </Button>
+                  )}
+                  {session.savedHash && editors.length > 0 && (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="xs"
+                      onClick={async () => {
+                        const result = await openEditor(joinHostPath(workspaceRoot, relativePath), {
+                          exactPath: true,
+                        });
+                        if (result._tag === "Failure")
+                          toastManager.add({
+                            type: "error",
+                            title: atomCommandFailureMessage(result, messages),
+                          });
+                      }}
+                    >
+                      <ExternalLinkIcon />
+                      {openInEditorMenuLabel(preferred, messages)}
+                    </Button>
+                  )}
+                  {canWrite && (
+                    <SharedTooltipTrigger
+                      label={gt`Delete diagram`}
+                      render={
+                        <Button
+                          type="button"
+                          variant="ghost-destructive"
+                          size="icon-xs"
+                          aria-label={gt`Delete diagram`}
+                          disabled={deleting || saving}
+                          onClick={() => void remove()}
+                        >
+                          <Trash2Icon />
+                        </Button>
+                      }
+                    />
+                  )}
+                </>
+              }
+            />
             {session.kind === "dirty" && session.errorMessage && (
-              <div role="alert" className="p-2 text-xs text-destructive">
-                {session.errorMessage}
+              <div className="shrink-0 border-b border-border/60 bg-background px-3 py-2">
+                <SakubanInlineAlert variant="error" message={session.errorMessage} />
               </div>
             )}
             {session.kind === "conflict" && (
-              <div role="alert" className="flex items-center gap-2 bg-muted p-2 text-xs">
-                {session.conflictMessage}
-                <Button
-                  variant="outline"
-                  size="sm"
-                  onClick={() => {
-                    controller.dispatch({ type: "ACCEPT_REMOTE" });
-                    setUrl(null);
-                    setLoadError(null);
-                    setSource({ hash: session.remoteHash, nonce: source.nonce + 1 });
-                    onWorkspaceMutated();
-                  }}
-                >
-                  <T>Reload from disk</T>
-                </Button>
-                {canWrite && (
-                  <Button
-                    size="sm"
-                    onClick={() => {
-                      controller.rebaseSavedHash(session.remoteHash);
-                      void controller.flush();
-                    }}
-                  >
-                    <T>Overwrite with mine</T>
-                  </Button>
-                )}
-              </div>
+              <SakubanArtifactConflictBanner
+                message={session.conflictMessage}
+                canWrite={canWrite}
+                overwriteDisabled={saving || deleting}
+                onReload={() => {
+                  controller.dispatch({ type: "ACCEPT_REMOTE" });
+                  setUrl(null);
+                  setLoadError(null);
+                  setSource({ hash: session.remoteHash, nonce: source.nonce + 1 });
+                  onWorkspaceMutated();
+                }}
+                onOverwrite={() => {
+                  controller.rebaseSavedHash(session.remoteHash);
+                  void controller.flush();
+                }}
+              />
             )}
             <div className="relative min-h-0 flex-1">
               {source.hash && !url && !readable ? (
-                <T>This connection cannot read files.</T>
+                <div className="flex h-full items-center justify-center p-6">
+                  <div className="max-w-md">
+                    <SakubanInlineAlert
+                      variant="warning"
+                      role="status"
+                      message={<T>This connection cannot read files.</T>}
+                    />
+                  </div>
+                </div>
               ) : loadError && !url ? (
-                <div role="alert" className="p-3 text-sm text-destructive">
-                  {loadError}
+                <div className="flex h-full items-center justify-center p-6">
+                  <div className="max-w-md">
+                    <SakubanInlineAlert
+                      variant="error"
+                      message={loadError}
+                      onRetry={() => {
+                        setLoadError(null);
+                        setUrl(null);
+                        setSource({ hash: source.hash, nonce: source.nonce + 1 });
+                      }}
+                    />
+                  </div>
                 </div>
               ) : source.hash && !url ? (
-                <T>Loading diagram…</T>
+                loading
               ) : (
-                <Suspense fallback={<T>Loading diagram…</T>}>
+                <Suspense fallback={loading}>
                   <LazyExcalidrawCanvas
                     key={key}
                     diagramKey={key}
@@ -686,7 +673,7 @@ function DiagramSession({
             </div>
           </>
         )}
-      </main>
+      </div>
     </div>
   );
 }

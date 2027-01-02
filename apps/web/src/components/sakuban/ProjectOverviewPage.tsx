@@ -46,8 +46,17 @@ import {
 } from "~/components/ui/alert-dialog";
 import { Badge } from "~/components/ui/badge";
 import { Button } from "~/components/ui/button";
+import {
+  Empty,
+  EmptyContent,
+  EmptyDescription,
+  EmptyHeader,
+  EmptyTitle,
+} from "~/components/ui/empty";
 import { SharedTooltipTrigger } from "~/components/ui/shared-tooltip";
 import { SidebarInset, useSidebar } from "~/components/ui/sidebar";
+import { Spinner } from "~/components/ui/spinner";
+import { Toggle, ToggleGroup } from "~/components/ui/toggle-group";
 import { requestConfirmDialog } from "~/confirmDialog";
 import { isElectron } from "~/env";
 import { useNewThreadHandler } from "~/hooks/useHandleNewThread";
@@ -1025,6 +1034,23 @@ export function ProjectOverviewPage() {
     setRunOpen,
   ]);
 
+  const showRailToggle =
+    boardMode === "diagrams" ||
+    boardMode === "statecharts" ||
+    (isSectionMode && workspace !== null && workspace.chapters.length > 0);
+  const railToggleLabel =
+    boardMode === "diagrams"
+      ? showSpecBrowser
+        ? gt`Hide diagrams`
+        : gt`Show diagrams`
+      : boardMode === "statecharts"
+        ? showSpecBrowser
+          ? gt`Hide statecharts`
+          : gt`Show statecharts`
+        : showSpecBrowser
+          ? gt`Hide spec files`
+          : gt`Show spec files`;
+
   return (
     <SidebarInset className="flex h-full min-h-0 flex-col">
       <WorkspacePageHeader
@@ -1035,45 +1061,31 @@ export function ProjectOverviewPage() {
           {activeProject ? (
             <ProjectFavicon project={activeProject} className="size-4 shrink-0" />
           ) : null}
-          <h1 className="truncate text-sm font-semibold text-foreground">{resolved.displayName}</h1>
+          <h1 dir="auto" className="truncate text-sm font-semibold text-foreground">
+            {resolved.displayName}
+          </h1>
           <SakubanCheckoutPicker
             candidates={resolved.candidates}
             activeEnvironmentId={environmentId}
             activeProjectId={projectId}
             onSelectCheckout={handleSelectCheckout}
           />
-          <div
-            role="tablist"
+          <ToggleGroup
+            variant="segmented"
             aria-label={gt`Project view`}
-            className="inline-flex items-center rounded-md border border-border/70 bg-muted/40 p-0.5 text-xs"
+            value={[activeView]}
+            onValueChange={(next) => {
+              const picked = next[0];
+              if (picked === "overview" || picked === "board") void handleSwitchView(picked);
+            }}
           >
-            <button
-              type="button"
-              role="tab"
-              aria-selected={activeView === "overview"}
-              onClick={() => handleSwitchView("overview")}
-              className={`rounded px-2.5 py-0.5 font-medium transition-colors focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring ${
-                activeView === "overview"
-                  ? "bg-background text-foreground shadow-xs"
-                  : "text-muted-foreground hover:text-foreground"
-              }`}
-            >
+            <Toggle value="overview">
               <T>Overview</T>
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={activeView === "board"}
-              onClick={() => handleSwitchView("board")}
-              className={`rounded px-2.5 py-0.5 font-medium transition-colors focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring ${
-                activeView === "board"
-                  ? "bg-background text-foreground shadow-xs"
-                  : "text-muted-foreground hover:text-foreground"
-              }`}
-            >
+            </Toggle>
+            <Toggle value="board">
               <T>Board</T>
-            </button>
-          </div>
+            </Toggle>
+          </ToggleGroup>
         </div>
 
         <div className="flex items-center gap-1.5">
@@ -1103,12 +1115,16 @@ export function ProjectOverviewPage() {
           inert={mainContentInert}
         >
           {!activeProject ? (
-            <div className="flex h-full items-center justify-center p-8 text-sm text-muted-foreground">
-              <T>Project not found.</T>
-            </div>
+            <Empty size="compact">
+              <EmptyHeader>
+                <EmptyTitle>
+                  <T>Project not found</T>
+                </EmptyTitle>
+              </EmptyHeader>
+            </Empty>
           ) : activeView === "overview" ? (
             overview ? (
-              <div className="min-h-0 flex-1 overflow-y-auto">
+              <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
                 <GeminiOverviewHub
                   projectTitle={resolved.displayName}
                   gitBranch={gitBranch}
@@ -1128,19 +1144,32 @@ export function ProjectOverviewPage() {
               </div>
             ) : null
           ) : controller.isPending && !workspace ? (
-            <div className="flex h-full items-center justify-center p-8 text-sm text-muted-foreground">
-              <T>Loading project spec…</T>
+            <div
+              role="status"
+              className="flex h-full flex-col items-center justify-center gap-2 p-8 text-xs text-muted-foreground"
+            >
+              <Spinner size="md" tone="muted" role="presentation" aria-hidden="true" />
+              <span>
+                <T>Loading project spec…</T>
+              </span>
             </div>
           ) : controller.error && !workspace ? (
-            <div className="flex h-full flex-col items-center justify-center gap-3 p-8 text-center">
-              <p className="max-w-md text-sm text-destructive">{controller.error}</p>
-              <Button variant="outline" size="sm" onClick={controller.refresh}>
-                <T>Retry</T>
-              </Button>
-            </div>
+            <Empty size="compact">
+              <EmptyHeader>
+                <EmptyTitle>
+                  <T>Could not load project spec</T>
+                </EmptyTitle>
+                <EmptyDescription>{controller.error}</EmptyDescription>
+              </EmptyHeader>
+              <EmptyContent>
+                <Button variant="outline" size="sm" onClick={controller.refresh}>
+                  <T>Retry</T>
+                </Button>
+              </EmptyContent>
+            </Empty>
           ) : !workspace ? null : (
             <>
-              <div className="flex shrink-0 flex-wrap items-center justify-between gap-x-3 gap-y-1.5 border-b border-border/60 bg-background/80 px-4 py-1.5">
+              <div className="flex min-h-10 shrink-0 flex-wrap items-center justify-between gap-x-3 gap-y-1.5 border-b border-border/60 bg-background px-3 py-1">
                 <div className="flex min-w-0 items-center gap-2 overflow-x-auto">
                   {boardMode === "compare" ? (
                     <Button
@@ -1153,25 +1182,38 @@ export function ProjectOverviewPage() {
                     </Button>
                   ) : (
                     <>
-                      {isSectionMode && workspace.chapters.length > 0 ? (
+                      {showRailToggle ? (
                         <SharedTooltipTrigger
                           render={
                             <Button
                               size="icon-xs"
                               variant={showSpecBrowser ? "secondary" : "ghost"}
                               aria-pressed={showSpecBrowser}
-                              aria-label={
-                                showSpecBrowser ? gt`Hide spec files` : gt`Show spec files`
-                              }
+                              aria-label={railToggleLabel}
                               onClick={toggleSpecBrowser}
                             />
                           }
-                          label={showSpecBrowser ? gt`Hide spec files` : gt`Show spec files`}
+                          label={railToggleLabel}
                         >
                           <FolderTreeIcon />
                         </SharedTooltipTrigger>
                       ) : null}
-                      <div className="inline-flex items-center rounded-md border border-border/70 bg-muted/40 p-0.5 text-xs">
+                      <ToggleGroup
+                        variant="segmented"
+                        aria-label={gt`Board view`}
+                        value={[boardMode]}
+                        onValueChange={(next) => {
+                          const picked = next[0];
+                          if (
+                            picked === "columns" ||
+                            picked === "document" ||
+                            picked === "diagrams" ||
+                            picked === "statecharts"
+                          ) {
+                            void handleSwitchBoardMode(picked);
+                          }
+                        }}
+                      >
                         {(
                           [
                             ["columns", Columns3Icon, gt`Columns`, 0],
@@ -1180,25 +1222,15 @@ export function ProjectOverviewPage() {
                             ["statecharts", GitForkIcon, gt`Statecharts`, statechartCount],
                           ] as const
                         ).map(([mode, Icon, label, count]) => (
-                          <button
-                            key={mode}
-                            type="button"
-                            aria-pressed={boardMode === mode}
-                            onClick={() => void handleSwitchBoardMode(mode)}
-                            className={`inline-flex items-center gap-1 rounded px-2 py-0.5 font-medium transition-colors focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring ${
-                              boardMode === mode
-                                ? "bg-background text-foreground shadow-xs"
-                                : "text-muted-foreground hover:text-foreground"
-                            }`}
-                          >
-                            <Icon className="size-3.5" />
+                          <Toggle key={mode} value={mode}>
+                            <Icon />
                             {label}
                             {count > 0 ? (
                               <span className="text-3xs tabular-nums opacity-65">{count}</span>
                             ) : null}
-                          </button>
+                          </Toggle>
                         ))}
-                      </div>
+                      </ToggleGroup>
                     </>
                   )}
                 </div>
@@ -1212,58 +1244,69 @@ export function ProjectOverviewPage() {
                         onSelectSection={handleSearchSelectSection}
                         onCloseFocus={() => setRevealKey((prev) => prev + 1)}
                       />
-                      <Button
-                        size="icon-xs"
-                        variant="ghost"
-                        aria-label={isMac ? gt`Undo (⌘Z)` : gt`Undo (Ctrl+Z)`}
-                        disabled={!canWrite || !controller.canUndo || controller.saving}
-                        onClick={() => {
-                          void controller.undo().then((ref) => {
-                            if (ref && isOnBoardRef.current) handleSelectSection(ref);
-                          });
-                        }}
+                      <SharedTooltipTrigger
+                        label={isMac ? gt`Undo (⌘Z)` : gt`Undo (Ctrl+Z)`}
+                        render={
+                          <Button
+                            size="icon-xs"
+                            variant="ghost"
+                            aria-label={isMac ? gt`Undo (⌘Z)` : gt`Undo (Ctrl+Z)`}
+                            disabled={!canWrite || !controller.canUndo || controller.saving}
+                            onClick={() => {
+                              void controller.undo().then((ref) => {
+                                if (ref && isOnBoardRef.current) handleSelectSection(ref);
+                              });
+                            }}
+                          />
+                        }
                       >
                         <Undo2Icon />
-                      </Button>
-                      <Button
-                        size="icon-xs"
-                        variant="ghost"
-                        aria-label={isMac ? gt`Redo (⌘⇧Z)` : gt`Redo (Ctrl+Shift+Z)`}
-                        disabled={!canWrite || !controller.canRedo || controller.saving}
-                        onClick={() => {
-                          void controller.redo().then((ref) => {
-                            if (ref && isOnBoardRef.current) handleSelectSection(ref);
-                          });
-                        }}
+                      </SharedTooltipTrigger>
+                      <SharedTooltipTrigger
+                        label={isMac ? gt`Redo (⌘⇧Z)` : gt`Redo (Ctrl+Shift+Z)`}
+                        render={
+                          <Button
+                            size="icon-xs"
+                            variant="ghost"
+                            aria-label={isMac ? gt`Redo (⌘⇧Z)` : gt`Redo (Ctrl+Shift+Z)`}
+                            disabled={!canWrite || !controller.canRedo || controller.saving}
+                            onClick={() => {
+                              void controller.redo().then((ref) => {
+                                if (ref && isOnBoardRef.current) handleSelectSection(ref);
+                              });
+                            }}
+                          />
+                        }
                       >
                         <Redo2Icon />
-                      </Button>
+                      </SharedTooltipTrigger>
                     </>
                   ) : null}
                 </div>
 
                 <div className="flex items-center justify-end">
                   {gitBranch || controller.dirtySpecFiles.length > 0 ? (
-                    <button
-                      type="button"
-                      onClick={handleOpenHistory}
-                      className="inline-flex flex-wrap items-center gap-1.5 rounded-md border border-border/70 bg-muted/40 px-2 py-0.5 text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring @3xl:flex-nowrap @3xl:whitespace-nowrap"
+                    <SharedTooltipTrigger
+                      label={gt`Open spec history`}
+                      render={<Button size="xs" variant="outline" onClick={handleOpenHistory} />}
                     >
+                      <span className="sr-only">
+                        <T>Open spec history</T>{" "}
+                      </span>
                       {gitBranch ? (
-                        <span
-                          dir="ltr"
-                          className="inline-flex items-center gap-1 font-mono break-all @3xl:break-normal @3xl:whitespace-nowrap"
-                        >
-                          <GitBranchIcon className="size-3 shrink-0" />
-                          {gitBranch}
-                        </span>
+                        <>
+                          <GitBranchIcon />
+                          <span dir="ltr" className="max-w-36 truncate font-mono">
+                            {gitBranch}
+                          </span>
+                        </>
                       ) : null}
                       {controller.dirtySpecFiles.length > 0 ? (
                         <Badge size="sm" variant="warning">
                           +<Var>{controller.dirtySpecFiles.length}</Var>
                         </Badge>
                       ) : null}
-                    </button>
+                    </SharedTooltipTrigger>
                   ) : null}
                 </div>
               </div>
@@ -1279,6 +1322,7 @@ export function ProjectOverviewPage() {
                     workspace={workspace}
                     selectedPath={search.artifact ?? null}
                     returnToSectionRef={returnToSectionRef}
+                    railOpen={showSpecBrowser}
                     canWrite={canWriteArtifact}
                     onSelectPath={(path) =>
                       updateSearch({ artifact: path ?? undefined }, { replace: true })

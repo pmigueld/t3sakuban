@@ -9,6 +9,7 @@ import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 
 import { Badge } from "~/components/ui/badge";
 import { Button } from "~/components/ui/button";
+import { Kbd } from "~/components/ui/kbd";
 import { isMacPlatform } from "~/lib/utils";
 
 export interface SakubanSectionEditorProps {
@@ -212,6 +213,8 @@ export function SakubanSectionEditor({
       onClick={(event) => event.stopPropagation()}
     >
       <input
+        dir="auto"
+        aria-label={gt`Section title`}
         ref={titleRef}
         type="text"
         value={title}
@@ -222,10 +225,12 @@ export function SakubanSectionEditor({
         }}
         onKeyDown={handleTitleKeyDown}
         placeholder={gt`Section title`}
-        className="w-full bg-transparent text-sm font-semibold text-foreground outline-none placeholder:text-muted-foreground/60"
+        className="w-full rounded-sm focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring bg-transparent text-sm font-semibold text-foreground outline-none placeholder:text-muted-foreground/60"
       />
       <div className="relative">
         <textarea
+          dir="auto"
+          aria-label={gt`Section body`}
           ref={bodyRef}
           value={body}
           disabled={saving}
@@ -242,33 +247,42 @@ export function SakubanSectionEditor({
           onKeyDown={handleBodyKeyDown}
           placeholder={gt`Write specification prose... Type [[ to link a section, diagram, or statechart.`}
           rows={4}
-          className="w-full resize-none bg-transparent font-mono text-xs leading-relaxed text-foreground/90 outline-none placeholder:text-muted-foreground/50"
+          className="w-full rounded-sm focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring resize-none bg-transparent font-mono text-xs leading-relaxed text-foreground/90 outline-none placeholder:text-muted-foreground/50"
         />
         {suggestions.length > 0 ? (
-          <div className="absolute right-0 left-0 z-20 mt-1 max-h-48 overflow-y-auto rounded-md border border-border bg-popover p-1 shadow-md">
+          <div
+            role="listbox"
+            aria-label={gt`Link suggestions`}
+            className="absolute right-0 left-0 z-20 mt-1 max-h-48 overflow-y-auto rounded-md border border-border bg-popover p-1 shadow-md"
+          >
             {suggestions.map((candidate, index) => (
               <button
                 key={candidate.key}
                 type="button"
-                onMouseDown={(event) => {
-                  event.preventDefault();
-                  insertWikilink(candidate);
-                }}
-                className={`flex w-full items-center justify-between gap-2 rounded px-2 py-1 text-left text-xs ${
+                role="option"
+                aria-selected={index === highlightIdx}
+                onMouseDown={(event) => event.preventDefault()}
+                onClick={() => insertWikilink(candidate)}
+                className={`flex w-full items-center justify-between gap-2 rounded px-2 py-1 text-start text-xs ${
                   index === highlightIdx
                     ? "bg-accent text-accent-foreground"
                     : "text-foreground hover:bg-accent/60"
                 }`}
               >
                 <span className="flex min-w-0 items-center gap-1.5">
-                  <span className="truncate font-medium">{candidate.title}</span>
+                  <span dir="auto" className="truncate font-medium">
+                    {candidate.title}
+                  </span>
                   {candidate.artifactKind === null ? null : (
                     <Badge size="sm" variant="secondary">
                       {candidate.artifactKind === "diagram" ? <T>Diagram</T> : <T>Statechart</T>}
                     </Badge>
                   )}
                 </span>
-                <span className="max-w-1/2 shrink-0 truncate font-mono text-2xs text-muted-foreground">
+                <span
+                  dir="ltr"
+                  className="max-w-1/2 shrink-0 truncate font-mono text-2xs text-muted-foreground"
+                >
                   {candidate.detail}
                 </span>
               </button>
@@ -277,13 +291,17 @@ export function SakubanSectionEditor({
         ) : null}
       </div>
       <div className="flex items-center justify-between gap-2 border-t border-border/60 pt-2">
-        <span className="text-2xs text-muted-foreground">
+        <span className="inline-flex items-center gap-1 text-2xs text-muted-foreground">
           {confirmDiscard ? (
             <T>Unsaved changes. Press Esc again to discard.</T>
-          ) : isMac ? (
-            <T>⌘↵ save · Esc cancel</T>
           ) : (
-            <T>Ctrl+↵ save · Esc cancel</T>
+            <>
+              <Kbd>{isMac ? "⌘↵" : "Ctrl+↵"}</Kbd>
+              <T>save</T>
+              <span aria-hidden>·</span>
+              <Kbd>Esc</Kbd>
+              <T>cancel</T>
+            </>
           )}
         </span>
         <div className="flex items-center gap-1.5">

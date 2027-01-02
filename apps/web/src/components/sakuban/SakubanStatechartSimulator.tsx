@@ -7,10 +7,14 @@ import { T, useGT, Var } from "gt-react";
 import { useState } from "react";
 import { createMachine, initialTransition, transition } from "xstate";
 
+import { useCopyToClipboard } from "../../hooks/useCopyToClipboard";
 import { ExpandedImageDialog } from "../chat/ExpandedImageDialog";
 import { MermaidDiagram } from "../chat/MermaidDiagram";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
+import { Checkbox } from "../ui/checkbox";
+import { toastManager } from "../ui/toast";
+import { SakubanInlineAlert } from "./SakubanAuxPanel";
 
 export interface SakubanStatechartSimulatorProps {
   readonly config: DeclarativeStatechart;
@@ -139,7 +143,12 @@ export default function SakubanStatechartSimulator({
   const gt = useGT();
   const [expanded, setExpanded] = useState<string | null>(null);
   const [guardValues, setGuardValues] = useState<Record<string, boolean>>({});
-  const [copied, setCopied] = useState(false);
+  const { copyToClipboard, isCopied } = useCopyToClipboard({
+    timeout: 1500,
+    onError: () => {
+      toastManager.add({ type: "error", title: gt`Could not copy trace` });
+    },
+  });
 
   const machineResult = (() => {
     try {
@@ -187,14 +196,14 @@ export default function SakubanStatechartSimulator({
 
   if (!machineResult.ok) {
     return (
-      <div
-        role="alert"
-        className="rounded-md border border-destructive/30 bg-destructive/5 p-4 text-xs text-destructive"
-      >
-        <T>
-          Unable to simulate statechart: <Var>{machineResult.error}</Var>
-        </T>
-      </div>
+      <SakubanInlineAlert
+        variant="error"
+        message={
+          <T>
+            Unable to simulate statechart: <Var>{machineResult.error}</Var>
+          </T>
+        }
+      />
     );
   }
 
@@ -257,10 +266,7 @@ export default function SakubanStatechartSimulator({
           }`,
       )
       .join("\n");
-    void navigator.clipboard.writeText(text).then(() => {
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1500);
-    });
+    copyToClipboard(text);
   };
 
   const toggleGuard = (name: string) => {
@@ -272,7 +278,7 @@ export default function SakubanStatechartSimulator({
 
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto">
-      <div className="rounded-md border border-border bg-card p-4">
+      <div className="rounded-lg border border-border/60 bg-card p-4">
         <MermaidDiagram source={mermaidSource} onExpand={setExpanded} />
         {expanded ? (
           <ExpandedImageDialog
@@ -282,7 +288,7 @@ export default function SakubanStatechartSimulator({
         ) : null}
       </div>
 
-      <div className="flex flex-col gap-3 rounded-md border border-border bg-card p-3">
+      <div className="flex flex-col gap-3 rounded-lg border border-border/60 bg-card p-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-1.5">
             <span className="text-xs font-medium text-muted-foreground">
@@ -302,7 +308,7 @@ export default function SakubanStatechartSimulator({
               disabled={activeSession.trace.length === 0}
               onClick={handleCopyTrace}
             >
-              {copied ? <T>Copied</T> : <T>Copy trace</T>}
+              {isCopied ? <T>Copied</T> : <T>Copy trace</T>}
             </Button>
             <Button type="button" variant="outline" size="xs" onClick={handleReset}>
               <T>Reset</T>
@@ -348,12 +354,7 @@ export default function SakubanStatechartSimulator({
                     key={name}
                     className="inline-flex cursor-pointer items-center gap-1.5 rounded-sm border border-border bg-background px-2 py-0.5 text-xs"
                   >
-                    <input
-                      type="checkbox"
-                      checked={enabled}
-                      onChange={() => toggleGuard(name)}
-                      className="size-3 accent-primary"
-                    />
+                    <Checkbox checked={enabled} onCheckedChange={() => toggleGuard(name)} />
                     <span className="font-mono">{name}</span>
                   </label>
                 );
@@ -363,11 +364,14 @@ export default function SakubanStatechartSimulator({
         ) : null}
 
         {activeSession.transitionError ? (
-          <p role="alert" className="m-0 text-xs text-destructive">
-            <T>
-              Transition error: <Var>{activeSession.transitionError}</Var>
-            </T>
-          </p>
+          <SakubanInlineAlert
+            variant="error"
+            message={
+              <T>
+                Transition error: <Var>{activeSession.transitionError}</Var>
+              </T>
+            }
+          />
         ) : null}
 
         {activeSession.trace.length > 0 ? (

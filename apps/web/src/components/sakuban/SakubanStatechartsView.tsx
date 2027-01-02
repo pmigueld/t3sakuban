@@ -22,12 +22,9 @@ import * as Cause from "effect/Cause";
 import { T, Var, useGT, useMessages } from "gt-react";
 import {
   AlertTriangleIcon,
-  ArrowLeftIcon,
-  CheckIcon,
   Code2Icon,
-  CopyIcon,
   ExternalLinkIcon,
-  GitBranchIcon,
+  GitForkIcon,
   PlusIcon,
   SaveIcon,
   Trash2Icon,
@@ -46,15 +43,27 @@ import {
 import { requestConfirmDialog } from "../../confirmDialog";
 import { openInEditorMenuLabel } from "../../editorLabels";
 import { useOpenInPreferredEditor, usePreferredEditor } from "../../editorPreferences";
+import { useCopyToClipboard } from "../../hooks/useCopyToClipboard";
 import { useStableCallback } from "../../hooks/useStableCallback";
+import { useOwnerWindow } from "../../lib/ownerWindow";
 import { useEnvironmentQuery } from "../../state/query";
 import { sakubanEnvironment } from "../../state/sakuban";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { joinHostPath } from "../files/filePath";
-import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
+import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { toastManager } from "../ui/toast";
+import {
+  SakubanArtifactConflictBanner,
+  SakubanArtifactEmpty,
+  SakubanArtifactHeader,
+  SakubanArtifactLoading,
+  SakubanArtifactRail,
+  SakubanSaveShortcutKbd,
+  type SakubanArtifactSaveStatus,
+} from "./SakubanArtifactShell";
+import { SakubanInlineAlert } from "./SakubanAuxPanel";
 
 const LazyStatechartSimulator = lazy(() => import("./SakubanStatechartSimulator"));
 
@@ -69,6 +78,7 @@ export interface SakubanStatechartsViewProps {
   readonly selectedPath: string | null;
   readonly returnToSectionRef?: string | null | undefined;
   readonly canWrite: boolean;
+  readonly railOpen?: boolean | undefined;
   readonly onSelectPath: (path: string | null) => void;
   readonly onNavigateToSection: (sectionRef: string) => void;
   readonly onWorkspaceMutated: () => void;
@@ -113,13 +123,13 @@ function DiagnosticRow({ diagnostic }: { readonly diagnostic: StatechartDiagnost
       className={
         isError
           ? "flex items-start gap-1.5 text-xs text-destructive"
-          : "flex items-start gap-1.5 text-xs text-warning"
+          : "flex items-start gap-1.5 text-xs text-warning-foreground"
       }
     >
       {isError ? (
         <XCircleIcon className="mt-0.5 size-3.5 shrink-0" />
       ) : (
-        <AlertTriangleIcon className="mt-0.5 size-3.5 shrink-0" />
+        <AlertTriangleIcon className="mt-0.5 size-3.5 shrink-0 text-warning" />
       )}
       <span className="min-w-0 break-words">
         {diagnostic.statePath ? (
@@ -162,6 +172,7 @@ function StatechartEditorPane({
 }: StatechartEditorPaneProps) {
   const gt = useGT();
   const messages = useMessages();
+  const ownerWindow = useOwnerWindow();
   const [preferredEditor] = usePreferredEditor(availableEditors);
   const openInEditorLabel = openInEditorMenuLabel(preferredEditor, messages);
   const openInPreferredEditor = useOpenInPreferredEditor(
@@ -317,6 +328,22 @@ function StatechartEditorPane({
     void controller.flush();
   };
 
+  const handleSaveShortcut = useEffectEvent((event: KeyboardEvent) => {
+    if (!(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== "s") return;
+    event.preventDefault();
+    event.stopPropagation();
+    // Before the first read the draft is an empty placeholder, not invalid JSON to report.
+    if (readQuery.data === null && draftText.length === 0) return;
+    handleSave();
+  });
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- intercept browser Save anywhere in the window while the editor is mounted
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => handleSaveShortcut(event);
+    ownerWindow.addEventListener("keydown", onKeyDown, true);
+    return () => ownerWindow.removeEventListener("keydown", onKeyDown, true);
+  }, [ownerWindow]);
+
   const handleOpenInEditor = async () => {
     const fullPath = joinHostPath(joinHostPath(workspaceRoot, specDir), artifact.path);
     const result = await openInPreferredEditor(fullPath, { exactPath: true });
@@ -335,7 +362,7 @@ function StatechartEditorPane({
     const confirmed = await (requestConfirmDialog(
       gt`Delete statechart "${displayName}" (${artifact.path})?`,
       { variant: "destructive" },
-    ) ?? Promise.resolve(true));
+    ) ?? Promise.resolve(false));
     if (!confirmed) return;
 
     setIsDeleting(true);
@@ -377,153 +404,107 @@ function StatechartEditorPane({
     void controller.flush();
   };
 
-  const renderStatusBadge = () => {
-    if (session.kind === "conflict") {
-      return (
-        <Badge variant="error" size="sm">
-          <T>Conflict</T>
-        </Badge>
-      );
-    }
-    if (!parsed.ok && (readQuery.data !== null || draftText.length > 0)) {
-      return (
-        <Badge variant="error" size="sm">
-          <T>Invalid JSON</T>
-        </Badge>
-      );
-    }
-    if (isSaving) {
-      return (
-        <Badge variant="info" size="sm">
-          <T>Saving…</T>
-        </Badge>
-      );
-    }
-    if (session.kind === "dirty") {
-      return (
-        <Badge variant="warning" size="sm">
-          <T>Unsaved</T>
-        </Badge>
-      );
-    }
-    return (
-      <Badge variant="success" size="sm">
-        <T>Saved</T>
-      </Badge>
-    );
-  };
+  let saveStatus: SakubanArtifactSaveStatus;
+  if (readQuery.error && readQuery.data === null) saveStatus = "error";
+  else if (readQuery.isPending && readQuery.data === null) saveStatus = "loading";
+  else if (session.kind === "conflict") saveStatus = "conflict";
+  else if (!parsed.ok && (readQuery.data !== null || draftText.length > 0)) saveStatus = "invalid";
+  else if (isSaving) saveStatus = "saving";
+  else if (session.kind === "dirty") saveStatus = "dirty";
+  else saveStatus = "clean";
 
   return (
-    <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/60 px-4 py-2.5">
-        <div className="flex min-w-0 items-center gap-2">
-          <GitBranchIcon className="size-4 shrink-0 text-muted-foreground" />
-          <div className="min-w-0">
-            <div className="flex items-center gap-2">
-              <h2 className="truncate text-sm font-semibold">{displayName}</h2>
-              {renderStatusBadge()}
-            </div>
-            <p className="m-0 truncate font-mono text-2xs text-muted-foreground">
-              {specDir}/{artifact.path}
-            </p>
-          </div>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-1.5">
-          {canWrite ? (
-            <>
-              <Button
-                type="button"
-                variant="outline"
-                size="xs"
-                disabled={!parsed.ok}
-                onClick={handleFormat}
-              >
-                <Code2Icon className="size-3.5" />
-                <T>Format</T>
-              </Button>
-              <Button
-                type="button"
-                variant="outline"
-                size="xs"
-                disabled={!parsed.ok || isSaving || session.kind === "clean"}
-                onClick={handleSave}
-              >
-                <SaveIcon className="size-3.5" />
-                <T>Save</T>
-              </Button>
-            </>
-          ) : null}
-
-          {availableEditors.length > 0 ? (
-            <Button
-              type="button"
-              variant="outline"
-              size="xs"
-              onClick={() => void handleOpenInEditor()}
-            >
-              <ExternalLinkIcon className="size-3.5" />
-              {openInEditorLabel}
-            </Button>
-          ) : null}
-
-          {canWrite ? (
-            <Button
-              type="button"
-              variant="ghost"
-              size="xs"
-              disabled={isDeleting}
-              onClick={() => void handleDelete()}
-              aria-label={gt`Delete statechart`}
-            >
-              <Trash2Icon className="size-3.5 text-destructive" />
-            </Button>
-          ) : null}
-        </div>
-      </div>
-
-      {session.kind === "conflict" ? (
-        <div
-          role="alert"
-          className="flex flex-wrap items-center justify-between gap-2 border-b border-destructive/30 bg-destructive/5 px-4 py-2 text-xs text-destructive"
-        >
-          <span>{session.conflictMessage}</span>
-          <div className="flex items-center gap-1.5">
-            <Button
-              type="button"
-              variant="outline"
-              size="xs"
-              onClick={() => controller.dispatch({ type: "ACCEPT_REMOTE" })}
-            >
-              <T>Reload from disk</T>
-            </Button>
+    <div className="flex min-h-0 min-w-0 flex-1 flex-col @container">
+      <SakubanArtifactHeader
+        icon={<GitForkIcon />}
+        title={displayName}
+        displayPath={`${specDir}/${artifact.path}`}
+        status={saveStatus}
+        actions={
+          <>
             {canWrite ? (
+              <>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="xs"
+                  disabled={!parsed.ok}
+                  onClick={handleFormat}
+                >
+                  <Code2Icon />
+                  <T>Format</T>
+                </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="xs"
+                  disabled={!parsed.ok || isSaving || session.kind !== "dirty"}
+                  onClick={handleSave}
+                >
+                  <SaveIcon />
+                  <T>Save</T>
+                  <SakubanSaveShortcutKbd />
+                </Button>
+              </>
+            ) : null}
+            {availableEditors.length > 0 ? (
               <Button
                 type="button"
-                variant="destructive"
+                variant="outline"
                 size="xs"
-                disabled={isSaving || !parsed.ok}
-                onClick={handleKeepLocal}
+                onClick={() => void handleOpenInEditor()}
               >
-                <T>Keep local</T>
+                <ExternalLinkIcon />
+                {openInEditorLabel}
               </Button>
             ) : null}
-          </div>
-        </div>
+            {canWrite ? (
+              <SharedTooltipTrigger
+                label={gt`Delete statechart`}
+                render={
+                  <Button
+                    type="button"
+                    variant="ghost-destructive"
+                    size="icon-xs"
+                    aria-label={gt`Delete statechart`}
+                    disabled={isDeleting}
+                    onClick={() => void handleDelete()}
+                  >
+                    <Trash2Icon />
+                  </Button>
+                }
+              />
+            ) : null}
+          </>
+        }
+      />
+
+      {session.kind === "conflict" ? (
+        <SakubanArtifactConflictBanner
+          message={session.conflictMessage}
+          canWrite={canWrite}
+          overwriteDisabled={isSaving || !parsed.ok}
+          onReload={() => controller.dispatch({ type: "ACCEPT_REMOTE" })}
+          onOverwrite={handleKeepLocal}
+        />
       ) : null}
 
       {readQuery.error && readQuery.data === null ? (
-        <div className="flex flex-1 items-center justify-center p-6 text-sm text-destructive">
-          <T>
-            Failed to load statechart: <Var>{readQuery.error}</Var>
-          </T>
+        <div className="flex flex-1 items-center justify-center p-6">
+          <SakubanInlineAlert
+            variant="error"
+            message={
+              <T>
+                Failed to load statechart: <Var>{readQuery.error}</Var>
+              </T>
+            }
+            onRetry={() => readQuery.refresh()}
+          />
         </div>
       ) : readQuery.isPending && readQuery.data === null ? (
-        <div className="flex flex-1 items-center justify-center p-6 text-sm text-muted-foreground">
-          <T>Loading statechart…</T>
-        </div>
+        <SakubanArtifactLoading label={gt`Loading statechart…`} />
       ) : (
-        <div className="grid min-h-0 flex-1 grid-cols-1 divide-y divide-border/60 overflow-hidden lg:grid-cols-2 lg:divide-x lg:divide-y-0">
+        <div className="grid min-h-0 flex-1 grid-cols-1 grid-rows-2 divide-y divide-border/60 overflow-hidden @[48rem]:grid-cols-2 @[48rem]:grid-rows-1 @[48rem]:divide-x @[48rem]:divide-y-0">
           <div className="flex min-h-0 flex-col overflow-hidden">
             <textarea
               value={draftText}
@@ -533,12 +514,6 @@ function StatechartEditorPane({
               onChange={(event) => {
                 if (!canWrite) return;
                 controller.edit(event.target.value);
-              }}
-              onKeyDown={(event) => {
-                if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "s") {
-                  event.preventDefault();
-                  handleSave();
-                }
               }}
               className="min-h-0 flex-1 resize-none bg-background p-4 font-mono text-xs leading-relaxed text-foreground outline-none"
             />
@@ -581,13 +556,7 @@ function StatechartEditorPane({
 
           <div className="min-h-0 overflow-auto p-4">
             {parsed.ok ? (
-              <Suspense
-                fallback={
-                  <div className="flex h-40 items-center justify-center text-xs text-muted-foreground">
-                    <T>Loading simulator…</T>
-                  </div>
-                }
-              >
+              <Suspense fallback={<SakubanArtifactLoading label={gt`Loading simulator…`} />}>
                 <LazyStatechartSimulator
                   config={parsed.config}
                   guards={parsed.guards}
@@ -595,15 +564,15 @@ function StatechartEditorPane({
                 />
               </Suspense>
             ) : (
-              <div
-                role="alert"
-                className="rounded-md border border-destructive/30 bg-destructive/5 p-4 text-xs text-destructive"
-              >
-                <p className="m-0 font-medium">
-                  <T>Invalid statechart JSON</T>
-                </p>
-                <p className="mt-1 mb-0 font-mono text-2xs">{parsed.error}</p>
-              </div>
+              <SakubanInlineAlert
+                variant="error"
+                title={<T>Invalid statechart JSON</T>}
+                message={
+                  <span dir="ltr" className="font-mono text-2xs">
+                    {parsed.error}
+                  </span>
+                }
+              />
             )}
           </div>
         </div>
@@ -621,6 +590,7 @@ export function SakubanStatechartsView({
   selectedPath,
   returnToSectionRef,
   canWrite,
+  railOpen = true,
   onSelectPath,
   onNavigateToSection,
   onWorkspaceMutated,
@@ -697,7 +667,12 @@ export function SakubanStatechartsView({
   const [isCreating, setIsCreating] = useState(false);
   const [newName, setNewName] = useState("");
   const [isSubmittingCreate, setIsSubmittingCreate] = useState(false);
-  const [copiedWikilink, setCopiedWikilink] = useState(false);
+  const { copyToClipboard, isCopied } = useCopyToClipboard({
+    timeout: 1500,
+    onError: () => {
+      toastManager.add({ type: "error", title: gt`Could not copy wikilink` });
+    },
+  });
 
   const backlinks = activePath ? findArtifactBacklinks(workspace, "statechart", activePath) : [];
 
@@ -759,169 +734,58 @@ export function SakubanStatechartsView({
     }
   };
 
+  const startCreating = () => {
+    setIsCreating(true);
+    setNewName("");
+  };
+
+  const cancelCreating = () => {
+    setIsCreating(false);
+    setNewName("");
+  };
+
   const handleCopyWikilink = () => {
     if (!activeArtifact) return;
     const target = artifactWikilinkTarget(workspace, activeArtifact);
     const name = activeArtifact.name || statechartNameFromPath(activeArtifact.path);
     const wikilink = `[[${target}|${name}]]`;
-    void navigator.clipboard.writeText(wikilink).then(() => {
-      setCopiedWikilink(true);
-      setTimeout(() => setCopiedWikilink(false), 1500);
-    });
+    copyToClipboard(wikilink);
   };
 
   return (
     <div className="flex min-h-0 flex-1 overflow-hidden">
-      <aside className="flex w-64 shrink-0 flex-col border-r border-border/60 bg-background">
-        {returnToSectionRef ? (
-          <div className="border-b border-border/60 p-2">
-            <Button
-              type="button"
-              variant="ghost"
-              size="xs"
-              className="w-full justify-start"
-              onClick={() => onNavigateToSection(returnToSectionRef)}
-            >
-              <ArrowLeftIcon className="size-3.5" />
-              <T>Back to card</T>
-            </Button>
-          </div>
-        ) : null}
-
-        <div className="flex items-center justify-between gap-2 border-b border-border/60 px-3 py-2.5">
-          <div className="flex items-center gap-1.5">
-            <span className="text-xs font-semibold">
-              <T>Statecharts</T>
-            </span>
-            <Badge variant="secondary" size="sm">
-              {statecharts.length}
-            </Badge>
-          </div>
-          {canWrite ? (
-            <Button
-              type="button"
-              variant="outline"
-              size="xs"
-              onClick={() => {
-                setIsCreating((prev) => !prev);
-                setNewName("");
-              }}
-            >
-              <PlusIcon className="size-3" />
-              <T>New</T>
-            </Button>
-          ) : null}
-        </div>
-
-        {isCreating && canWrite ? (
-          <form
-            className="flex flex-col gap-1.5 border-b border-border/60 bg-muted/30 p-2.5"
-            onSubmit={(event) => {
-              event.preventDefault();
-              void handleCreateSubmit();
-            }}
-          >
-            <input
-              type="text"
-              autoFocus
-              value={newName}
-              onChange={(event) => setNewName(event.target.value)}
-              placeholder={gt`e.g. checkout`}
-              aria-label={gt`New statechart name`}
-              className="w-full rounded-sm border border-border bg-background px-2 py-1 text-xs outline-none focus:border-ring"
-            />
-            <div className="flex items-center justify-end gap-1">
-              <Button
-                type="button"
-                variant="ghost"
-                size="xs"
-                onClick={() => {
-                  setIsCreating(false);
-                  setNewName("");
-                }}
-              >
-                <T>Cancel</T>
-              </Button>
-              <Button type="submit" size="xs" disabled={isSubmittingCreate}>
-                <T>Create</T>
-              </Button>
-            </div>
-          </form>
-        ) : null}
-
-        <div className="min-h-0 flex-1 overflow-auto p-1.5">
-          {statecharts.length === 0 ? (
-            <p className="px-2 py-4 text-center text-xs text-muted-foreground">
-              <T>No statecharts yet.</T>
-            </p>
-          ) : (
-            <ul className="m-0 flex list-none flex-col gap-0.5 p-0">
-              {statecharts.map((artifact) => {
-                const isSelected = artifact.path === activePath;
-                const label = artifact.name || statechartNameFromPath(artifact.path);
-                return (
-                  <li key={artifact.path}>
-                    <button
-                      type="button"
-                      onClick={() => void handleSelectStatechart(artifact.path)}
-                      className={
-                        isSelected
-                          ? "flex w-full items-center gap-2 rounded-sm bg-accent px-2.5 py-1.5 text-left text-xs font-medium text-accent-foreground"
-                          : "flex w-full items-center gap-2 rounded-sm px-2.5 py-1.5 text-left text-xs text-muted-foreground hover:bg-accent/50 hover:text-foreground"
-                      }
-                    >
-                      <GitBranchIcon className="size-3.5 shrink-0" />
-                      <span className="truncate">{label}</span>
-                    </button>
-                  </li>
-                );
-              })}
-            </ul>
-          )}
-        </div>
-
-        {activeArtifact ? (
-          <div className="flex flex-col gap-2 border-t border-border/60 p-3">
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-2xs font-medium text-muted-foreground">
-                <T>Referenced by</T>
-              </span>
-              <Button type="button" variant="outline" size="xs" onClick={handleCopyWikilink}>
-                {copiedWikilink ? (
-                  <>
-                    <CheckIcon className="size-3" />
-                    <T>Copied</T>
-                  </>
-                ) : (
-                  <>
-                    <CopyIcon className="size-3" />
-                    <T>Copy wikilink</T>
-                  </>
-                )}
-              </Button>
-            </div>
-            {backlinks.length === 0 ? (
-              <p className="m-0 text-2xs text-muted-foreground">
-                <T>Not referenced in any section yet.</T>
-              </p>
-            ) : (
-              <ul className="m-0 flex max-h-32 list-none flex-col gap-1 overflow-auto p-0">
-                {backlinks.map((section) => (
-                  <li key={section.ref}>
-                    <button
-                      type="button"
-                      onClick={() => onNavigateToSection(section.ref)}
-                      className="w-full truncate rounded-sm px-1.5 py-1 text-left text-xs text-foreground hover:bg-accent"
-                    >
-                      {section.title}
-                    </button>
-                  </li>
-                ))}
-              </ul>
-            )}
-          </div>
-        ) : null}
-      </aside>
+      <SakubanArtifactRail
+        // The empty state's "New statechart" button needs the rail's name form even when collapsed.
+        open={railOpen || (isCreating && activeArtifact === null)}
+        ariaLabel={gt`Statecharts`}
+        resizeLabel={gt`Resize statecharts panel`}
+        title={gt`Statecharts`}
+        count={statecharts.length}
+        returnToSectionRef={returnToSectionRef ?? null}
+        onNavigateToSection={onNavigateToSection}
+        canWrite={canWrite}
+        isCreating={isCreating}
+        onToggleCreating={isCreating ? cancelCreating : startCreating}
+        createPlaceholder={gt`e.g. checkout`}
+        createAriaLabel={gt`New statechart name`}
+        createValue={newName}
+        onCreateValueChange={setNewName}
+        onCreateSubmit={() => void handleCreateSubmit()}
+        onCreateCancel={cancelCreating}
+        createSubmitting={isSubmittingCreate}
+        items={statecharts.map((artifact) => ({
+          path: artifact.path,
+          label: artifact.name || statechartNameFromPath(artifact.path),
+        }))}
+        itemIcon={<GitForkIcon />}
+        activePath={activePath}
+        onSelectPath={(nextPath) => void handleSelectStatechart(nextPath)}
+        emptyListMessage={gt`No statecharts yet.`}
+        activeArtifactSelected={Boolean(activeArtifact)}
+        backlinks={backlinks}
+        onCopyWikilink={handleCopyWikilink}
+        copiedWikilink={isCopied}
+      />
 
       {activeArtifact ? (
         <StatechartEditorPane
@@ -945,33 +809,19 @@ export function SakubanStatechartsView({
           onDirtyChange={onDirtyChange}
         />
       ) : (
-        <div className="flex min-h-0 min-w-0 flex-1 flex-col items-center justify-center gap-3 p-8 text-center">
-          <GitBranchIcon className="size-8 text-muted-foreground/60" />
-          <div className="flex flex-col gap-1">
-            <h2 className="m-0 text-sm font-semibold">
-              <T>No statecharts yet</T>
-            </h2>
-            <p className="m-0 max-w-sm text-xs text-muted-foreground">
-              <T>
-                Model declarative XState v5 statecharts alongside your specs, inspect live
-                transitions, and bind guards and actions in code.
-              </T>
-            </p>
-          </div>
-          {canWrite ? (
-            <Button
-              type="button"
-              size="sm"
-              onClick={() => {
-                setIsCreating(true);
-                setNewName("");
-              }}
-            >
-              <PlusIcon className="size-3.5" />
-              <T>New statechart</T>
-            </Button>
-          ) : null}
-        </div>
+        <SakubanArtifactEmpty
+          icon={<GitForkIcon />}
+          title={gt`No statecharts yet`}
+          description={gt`Model declarative XState v5 statecharts alongside your specs, inspect live transitions, and bind guards and actions in code.`}
+          action={
+            canWrite ? (
+              <Button type="button" size="sm" onClick={startCreating}>
+                <PlusIcon />
+                <T>New statechart</T>
+              </Button>
+            ) : null
+          }
+        />
       )}
     </div>
   );
