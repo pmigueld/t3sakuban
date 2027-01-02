@@ -7,7 +7,7 @@ import {
 import { T, useGT, Var } from "gt-react";
 import { EyeIcon, Maximize2Icon, PlayIcon, RotateCcwIcon } from "lucide-react";
 import { useEffect, useRef, useState, type KeyboardEvent, type MouseEvent } from "react";
-import { createMachine, initialTransition, transition } from "xstate";
+import { createMachine, getStateNodes, initialTransition, transition } from "xstate";
 
 import { useCopyToClipboard } from "../../hooks/useCopyToClipboard";
 import { ExpandedImageDialog } from "../chat/ExpandedImageDialog";
@@ -111,6 +111,8 @@ export function buildSimulationMachine(
 
 type MachineInstance = ReturnType<typeof buildSimulationMachine>;
 type MachineSnapshot = ReturnType<typeof initialTransition<MachineInstance>>[0];
+type SimulationTransition = ReturnType<MachineInstance["getTransitionData"]>[number];
+type SimulationStateNode = SimulationTransition["source"];
 
 function checkSnapshot(snapshot: MachineSnapshot) {
   if (snapshot.status === "error") throw snapshot.error;
@@ -165,6 +167,125 @@ function isDescendantPath(ancestor: string, candidate: string): boolean {
   return candidate.startsWith(`${ancestor}.`);
 }
 
+function isDescendantNode(
+  child: SimulationStateNode,
+  parent: SimulationStateNode | undefined,
+): boolean {
+  let marker: SimulationStateNode = child;
+  while (marker.parent && marker.parent !== parent) {
+    marker = marker.parent;
+  }
+  return marker.parent === parent;
+}
+
+function findLeastCommonAncestor(
+  nodes: readonly SimulationStateNode[],
+): SimulationStateNode | undefined {
+  const [head, ...tail] = nodes;
+  if (!head) return undefined;
+  let ancestor = head.parent;
+  while (ancestor) {
+    if (tail.every((node) => isDescendantNode(node, ancestor))) return ancestor;
+    ancestor = ancestor.parent;
+  }
+  return undefined;
+}
+
+function getEffectiveTargets(
+  item: SimulationTransition,
+  historyValue: MachineSnapshot["historyValue"],
+): SimulationStateNode[] {
+  if (!item.target?.length) return [];
+  const out = new Set<SimulationStateNode>();
+  const seenHistory = new Set<string>();
+  const visit = (nodes: readonly SimulationStateNode[]) => {
+    for (const node of nodes) {
+      if (node.type === "history") {
+        if (seenHistory.has(node.id)) continue;
+        seenHistory.add(node.id);
+        const remembered = historyValue[node.id];
+        if (remembered?.length) {
+          visit(remembered as readonly SimulationStateNode[]);
+        } else if (node.parent) {
+          const defaultTargets = node.parent.initial?.target;
+          if (defaultTargets?.length) {
+            visit(defaultTargets as readonly SimulationStateNode[]);
+          } else {
+            out.add(node.parent);
+          }
+        }
+      } else {
+        out.add(node);
+      }
+    }
+  };
+  visit(item.target);
+  return [...out];
+}
+
+function computeTransitionExitSet(
+  item: SimulationTransition,
+  activeNodes: ReadonlySet<SimulationStateNode>,
+  historyValue: MachineSnapshot["historyValue"],
+): Set<SimulationStateNode> {
+  const exited = new Set<SimulationStateNode>();
+  const targets = getEffectiveTargets(item, historyValue);
+  if (targets.length === 0) return exited;
+  const domain =
+    !item.reenter &&
+    targets.every((target) => target === item.source || isDescendantNode(target, item.source))
+      ? item.source
+      : (findLeastCommonAncestor([...targets, item.source]) ??
+        (item.reenter ? undefined : item.source.machine.root));
+  if (item.reenter && item.source === domain && domain) {
+    exited.add(domain);
+  }
+  for (const node of activeNodes) {
+    if (isDescendantNode(node, domain)) {
+      exited.add(node);
+    }
+  }
+  return exited;
+}
+
+// Mirrors XState's SCXML conflict removal so parallel transitions preempted by an exit/conflicting
+// transition in an earlier region are not highlighted as clickable.
+function removeConflictingTransitions(
+  candidates: readonly SimulationTransition[],
+  activeNodes: ReadonlySet<SimulationStateNode>,
+  historyValue: MachineSnapshot["historyValue"],
+): SimulationTransition[] {
+  if (candidates.length <= 1) return [...candidates];
+  const filtered = new Map<SimulationTransition, Set<SimulationStateNode>>();
+  for (const t1 of candidates) {
+    const exit1 = computeTransitionExitSet(t1, activeNodes, historyValue);
+    let preempted = false;
+    const toRemove: SimulationTransition[] = [];
+    for (const [t2, exit2] of filtered) {
+      let intersects = false;
+      for (const node of exit1) {
+        if (exit2.has(node)) {
+          intersects = true;
+          break;
+        }
+      }
+      if (intersects) {
+        if (isDescendantNode(t1.source, t2.source)) {
+          toRemove.push(t2);
+        } else {
+          preempted = true;
+          break;
+        }
+      }
+    }
+    if (!preempted) {
+      for (const t2 of toRemove) filtered.delete(t2);
+      filtered.set(t1, exit1);
+    }
+  }
+  return [...filtered.keys()];
+}
+
 export type SimulationEdgeStatus = "enabled" | "blocked" | "inactive";
 
 interface SelectedTransitionRef {
@@ -182,6 +303,9 @@ export function classifySimulationEdges(
   const resolved = resolveMachineSnapshot(machine, currentSnapshot);
   const activeStatePaths = collectActiveStatePaths(resolved.value);
   const sourcePaths = withActiveAncestors(activeStatePaths);
+  const activeNodes = new Set(
+    getStateNodes(machine.root, resolved.value) as readonly SimulationStateNode[],
+  );
 
   const selectedByEvent = new Map<string, readonly SelectedTransitionRef[]>();
   for (const edge of edges) {
@@ -189,14 +313,17 @@ export function classifySimulationEdges(
       continue;
     let selected: readonly SelectedTransitionRef[] = [];
     try {
-      selected = machine.getTransitionData(resolved, { type: edge.event }).map((item) => {
-        const list = item.source.transitions.get(item.eventType) ?? [];
-        return {
-          sourcePath: item.source.path.join("."),
-          eventType: item.eventType,
-          transitionIndex: list.indexOf(item),
-        };
-      });
+      const candidates = machine.getTransitionData(resolved, { type: edge.event });
+      selected = removeConflictingTransitions(candidates, activeNodes, resolved.historyValue).map(
+        (item) => {
+          const list = item.source.transitions.get(item.eventType) ?? [];
+          return {
+            sourcePath: item.source.path.join("."),
+            eventType: item.eventType,
+            transitionIndex: list.indexOf(item),
+          };
+        },
+      );
     } catch {
       selected = [];
     }

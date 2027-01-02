@@ -989,11 +989,13 @@ export function ProjectOverviewPage() {
         event.preventDefault();
         if (event.shiftKey) {
           if (controller.canRedo && !controller.saving) {
+            if (mainContentInert) closeAuxPanel();
             void controller.redo().then((ref) => {
               if (ref && isOnBoardRef.current) handleSelectSection(ref);
             });
           }
         } else if (controller.canUndo && !controller.saving) {
+          if (mainContentInert) closeAuxPanel();
           void controller.undo().then((ref) => {
             if (ref && isOnBoardRef.current) handleSelectSection(ref);
           });
@@ -1030,6 +1032,7 @@ export function ProjectOverviewPage() {
     handleCancelEdit,
     handleSelectSection,
     hasAuxPanel,
+    mainContentInert,
     runOpen,
     setRunOpen,
   ]);

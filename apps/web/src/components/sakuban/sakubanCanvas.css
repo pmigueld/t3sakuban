@@ -300,6 +300,5 @@
 
   [data-sakuban="statechart-sim"] .pele-edge-label.sakuban-sim-edge-blocked text {
     fill: var(--warning-foreground);
-    opacity: 0.85;
   }
 }

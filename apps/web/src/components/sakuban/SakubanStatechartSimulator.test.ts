@@ -292,4 +292,117 @@ describe("SakubanStatechartSimulator transition helpers", () => {
       { sourcePath: "work.b.b1", event: "PING", status: "enabled" },
     ]);
   });
+
+  it("excludes parallel transitions preempted by SCXML conflict resolution", () => {
+    const exitFirst: DeclarativeStatechart = {
+      id: "parExitFirst",
+      initial: "work",
+      states: {
+        outside: {},
+        work: {
+          type: "parallel",
+          states: {
+            a: {
+              initial: "a1",
+              states: {
+                a1: { on: { GO: { target: "#parExitFirst.outside", guard: "canExit" } } },
+                a2: {},
+              },
+            },
+            b: {
+              initial: "b1",
+              states: {
+                b1: { on: { GO: "b2" } },
+                b2: {},
+              },
+            },
+          },
+        },
+      },
+    };
+    const exitFirstMermaid = buildStatechartMermaid(exitFirst);
+    const runExitFirst = (canExit: boolean) => {
+      const guardValues = { canExit };
+      const machine = buildSimulationMachine(exitFirst, ["canExit"], [], guardValues);
+      const [snapshot] = initialTransition(machine);
+      const statuses = classifySimulationEdges(
+        machine,
+        snapshot,
+        exitFirstMermaid.edges,
+        guardValues,
+      );
+      const { nextSnapshot } = stepSimulationSnapshot(machine, snapshot, "GO");
+      return {
+        nextValue: nextSnapshot.value,
+        edges: exitFirstMermaid.edges.map((edge) => ({
+          sourcePath: edge.sourcePath,
+          status: statuses.get(edge.edgeIndex),
+        })),
+      };
+    };
+
+    expect(runExitFirst(true)).toEqual({
+      nextValue: "outside",
+      edges: [
+        { sourcePath: "work.a.a1", status: "enabled" },
+        { sourcePath: "work.b.b1", status: "inactive" },
+      ],
+    });
+
+    expect(runExitFirst(false)).toEqual({
+      nextValue: { work: { a: "a1", b: "b2" } },
+      edges: [
+        { sourcePath: "work.a.a1", status: "blocked" },
+        { sourcePath: "work.b.b1", status: "enabled" },
+      ],
+    });
+
+    const localFirst: DeclarativeStatechart = {
+      id: "parLocalFirst",
+      initial: "work",
+      states: {
+        outside: {},
+        work: {
+          type: "parallel",
+          states: {
+            a: {
+              initial: "a1",
+              states: {
+                a1: { on: { GO: "a2" } },
+                a2: {},
+              },
+            },
+            b: {
+              initial: "b1",
+              states: {
+                b1: { on: { GO: "#parLocalFirst.outside" } },
+                b2: {},
+              },
+            },
+          },
+        },
+      },
+    };
+    const localFirstMermaid = buildStatechartMermaid(localFirst);
+    const localMachine = buildSimulationMachine(localFirst, [], [], {});
+    const [localSnap] = initialTransition(localMachine);
+    const localStatuses = classifySimulationEdges(
+      localMachine,
+      localSnap,
+      localFirstMermaid.edges,
+      {},
+    );
+    const { nextSnapshot: localNext } = stepSimulationSnapshot(localMachine, localSnap, "GO");
+
+    expect(localNext.value).toEqual({ work: { a: "a2", b: "b1" } });
+    expect(
+      localFirstMermaid.edges.map((edge) => ({
+        sourcePath: edge.sourcePath,
+        status: localStatuses.get(edge.edgeIndex),
+      })),
+    ).toEqual([
+      { sourcePath: "work.a.a1", status: "enabled" },
+      { sourcePath: "work.b.b1", status: "inactive" },
+    ]);
+  });
 });
