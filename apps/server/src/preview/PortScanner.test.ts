@@ -25,6 +25,7 @@ import * as WindowsProcessNames from "../process/windowsProcessNames.ts";
 import * as WindowsTcpListeners from "../process/windowsTcpListeners.ts";
 import * as ProcessRunner from "../processRunner.ts";
 import * as PortScanner from "./PortScanner.ts";
+import { inferServerLabel } from "./serverLabel.ts";
 
 const makeBackgroundPolicy = (shouldRunOpportunisticWork: Effect.Effect<boolean>) =>
   Layer.succeed(
@@ -1644,4 +1645,154 @@ effectIt.effect("an lsof that survives SIGKILL does not hold agent server checks
     expect(first.pollUnsafe(), "first check returned").toBeDefined();
     expect(second.pollUnsafe(), "queued check returned").toBeDefined();
   }).pipe(Effect.provide(layer));
+});
+
+effectIt.effect("infers secret-free service labels from argv, cwd, and package name", () =>
+  Effect.sync(() => {
+    expect(
+      inferServerLabel({
+        processName: "node",
+        argv: [
+          "/opt/homebrew/bin/node",
+          "/repo/node_modules/@voidzero-dev/vite-plus-core/dist/vite/bin/vite.js",
+          "dev",
+        ],
+        cwd: "/Users/dev/.t3/worktrees/t3sakuban/t3-467f7a6a-b1f00c67ef1a0c4e/apps/web",
+        homeDir: "/Users/dev",
+      }),
+    ).toBe("web (Vite)");
+
+    expect(
+      inferServerLabel({
+        processName: "node",
+        argv: ["/opt/homebrew/bin/node", "src/bin.ts", "--token=supersecret"],
+        cwd: "/Users/dev/.t3/worktrees/t3sakuban/t3-467f7a6a-b1f00c67ef1a0c4e/apps/server",
+        homeDir: "/Users/dev",
+      }),
+    ).toBe("server");
+
+    expect(
+      inferServerLabel({
+        processName: "node",
+        argv: ["node", "/repo/node_modules/vite/bin/vite.js"],
+        cwd: "/Users/dev/.t3/worktrees/t3sakuban/t3-467f7a6a-b1f00c67ef1a0c4e",
+        homeDir: "/Users/dev",
+      }),
+    ).toBe("Vite");
+
+    expect(
+      inferServerLabel({
+        processName: "node",
+        argv: ["node", "/repo/node_modules/vite/bin/vite.js"],
+        cwd: "/Users/dev",
+        homeDir: "/Users/dev",
+      }),
+    ).toBe("Vite");
+
+    expect(
+      inferServerLabel({
+        processName: "node",
+        argv: ["next-server (v15.2.0)"],
+        packageName: "@acme/storefront",
+        homeDir: "/Users/dev",
+      }),
+    ).toBe("storefront (Next.js)");
+
+    expect(
+      inferServerLabel({
+        processName: "python3",
+        argv: ["python3", "-m", "uvicorn", "app.main:app", "--reload"],
+        cwd: "/Users/dev/billing-api",
+        homeDir: "/Users/dev",
+      }),
+    ).toBe("billing-api (uvicorn)");
+
+    expect(
+      inferServerLabel({
+        processName: "postgres",
+        argv: ["postgres", "-D", "/Users/dev/pgdata"],
+        cwd: "/Users/dev/my-project",
+        homeDir: "/Users/dev",
+      }),
+    ).toBe("Postgres");
+
+    expect(
+      inferServerLabel({
+        processName: "cloudflared",
+        argv: ["cloudflared", "tunnel", "--token", "secret-token"],
+        cwd: "/Users/dev/my-project",
+        homeDir: "/Users/dev",
+      }),
+    ).toBeNull();
+  }),
+);
+
+effectIt.effect("attaches inferred labels to discovered macOS listeners via KERN_PROCARGS2", () => {
+  const makeProcArgs2 = (
+    executable: string,
+    argv: ReadonlyArray<string>,
+    env: ReadonlyArray<string>,
+  ) => {
+    const header = Buffer.alloc(4);
+    header.writeInt32LE(argv.length, 0);
+    return Buffer.concat([
+      header,
+      Buffer.from(`${executable}\0\0${argv.join("\0")}\0${env.join("\0")}\0`, "utf8"),
+    ]);
+  };
+  const viteBuf = makeProcArgs2(
+    "/opt/homebrew/bin/node",
+    ["/opt/homebrew/bin/node", "/repo/node_modules/vite/bin/vite.js", "dev"],
+    ["PWD=/Users/dev/repo/apps/web"],
+  );
+  const serverBuf = makeProcArgs2(
+    "/opt/homebrew/bin/node",
+    ["/opt/homebrew/bin/node", "src/bin.ts"],
+    ["PWD=/Users/dev/repo/apps/server"],
+  );
+  const lsofStdout = [
+    "p8101",
+    "cnode",
+    "n127.0.0.1:8282",
+    "p8102",
+    "cnode",
+    "n127.0.0.1:16322",
+    "",
+  ].join("\n");
+  const layer = layerScanner.pipe(
+    Layer.provide(
+      Layer.mergeAll(
+        layerNoProc,
+        Layer.succeed(ProcessRunner.ProcessRunner, {
+          run: () => Effect.succeed(processOutput(lsofStdout)),
+        }),
+        Layer.succeed(HostProcess.Platform, "darwin"),
+        FetchHttpClient.layer,
+      ),
+    ),
+  );
+
+  return Effect.gen(function* () {
+    const scanner = yield* ownedScanner([8101, 8102]);
+    const discovered = yield* scanner.scan();
+    expect(
+      discovered.map(({ port, processName, label }) => ({ port, processName, label })),
+    ).toEqual([
+      { port: 8282, processName: "node", label: "web (Vite)" },
+      { port: 16322, processName: "node", label: "server" },
+    ]);
+  }).pipe(
+    Effect.provide(layer),
+    Effect.provideService(MacProcessEnvironment.NativeBinding, {
+      DataType: FfiRs.DataType,
+      load: ((call: { paramsValue: [Buffer, number, Buffer, Buffer] }) => {
+        const [mib, , output, size] = call.paramsValue;
+        const pid = mib.readInt32LE(8);
+        const buf = pid === 8101 ? viteBuf : pid === 8102 ? serverBuf : null;
+        if (buf === null) return -1;
+        size.writeBigUInt64LE(BigInt(buf.copy(output)));
+        return 0;
+      }) as unknown as typeof FfiRs.load,
+    }),
+  );
 });

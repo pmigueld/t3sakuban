@@ -11,7 +11,7 @@ import {
   AuthTerminalReadScope,
 } from "@t3tools/contracts/auth";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
-import type { DiscoveredLocalServer } from "@t3tools/contracts/preview";
+import { discoveredLocalServerLabel, type DiscoveredLocalServer } from "@t3tools/contracts/preview";
 import type { ProjectScript } from "@t3tools/contracts/project";
 import {
   projectScriptCwd,
@@ -216,14 +216,17 @@ export function useThreadTerminalMenu(input: {
       disabled: !canOperate,
       onPress: () => runScript(script),
     })),
-    ...servers.map((server) => ({
-      id: `stop-server-${server.pid}:${server.port}`,
-      title: m(msg`Stop localhost:${{ port: server.port }}`),
-      icon: "stop.fill",
-      ...(server.processName ? { subtitle: server.processName } : {}),
-      destructive: true,
-      disabled: !canStop || server.pid === null || stopping,
-      onPress: () => void stop(server),
-    })),
+    ...servers.map((server) => {
+      const subtitle = discoveredLocalServerLabel(server);
+      return {
+        id: `stop-server-${server.pid}:${server.port}`,
+        title: m(msg`Stop localhost:${{ port: server.port }}`),
+        icon: "stop.fill",
+        ...(subtitle ? { subtitle } : {}),
+        destructive: true,
+        disabled: !canStop || server.pid === null || stopping,
+        onPress: () => void stop(server),
+      };
+    }),
   ];
 }
