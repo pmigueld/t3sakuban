@@ -42,6 +42,7 @@ import * as WindowsTcpListeners from "../process/windowsTcpListeners.ts";
 import * as ProcessRunner from "../processRunner.ts";
 import { rawAsset } from "../rawAsset.ts";
 import { withoutParentSpan } from "../serverActivation.ts";
+import { inferServerLabel } from "./serverLabel.ts";
 
 export const ProcessGroupSignaler = Context.Reference<
   (pgid: number, signal: "SIGTERM" | "SIGKILL") => void
@@ -492,6 +493,7 @@ interface AgentListener {
   readonly owner?: string | undefined;
   readonly threadId: ThreadId;
   readonly isAgentCli: boolean;
+  readonly label?: string | null | undefined;
 }
 
 const isServerSpawnedChild = (
@@ -528,7 +530,34 @@ interface PsEnvironmentRow {
   readonly threadId: ThreadId | null;
   readonly mcpServer: boolean;
   readonly isDevTools: boolean;
+  readonly command: string;
 }
+
+const PS_ENV_TOKEN = /^[A-Za-z_][A-Za-z0-9_]*=/;
+
+/** Separates the argv prefix from the space-appended environment in macOS `ps -E` output. */
+const splitPsEnvironmentCommand = (
+  raw: string,
+): {
+  readonly commandLine: string;
+  readonly cwd: string | null;
+  readonly packageName: string | null;
+} => {
+  const tokens = raw.trim().split(/\s+/);
+  const firstEnvIndex = tokens.findIndex((token, index) => index > 0 && PS_ENV_TOKEN.test(token));
+  const commandTokens = firstEnvIndex === -1 ? tokens : tokens.slice(0, firstEnvIndex);
+  const envPart = firstEnvIndex === -1 ? "" : tokens.slice(firstEnvIndex).join(" ");
+  const envVars = parseEnvironmentVariables(envPart, /\s+/, [
+    "PWD",
+    "npm_package_name",
+    "PNPM_PACKAGE_NAME",
+  ]);
+  return {
+    commandLine: commandTokens.join(" "),
+    cwd: envVars.get("PWD") ?? null,
+    packageName: envVars.get("npm_package_name") ?? envVars.get("PNPM_PACKAGE_NAME") ?? null,
+  };
+};
 
 /**
  * Reads macOS `ps -E -o pid=,ppid=,pgid=,command=`, which appends each process's launch
@@ -548,6 +577,7 @@ const parsePsEnvironmentRows = (raw: string): ReadonlyMap<number, PsEnvironmentR
       threadId: value && !isDevTools ? ThreadId.make(value) : null,
       mcpServer: AGENT_MCP_SERVER_ASSIGNMENT.test(match[4]!),
       isDevTools,
+      command: match[4]!,
     });
   }
   return rows;
@@ -567,6 +597,7 @@ const windowsAgentListeners = (
   mcpServers: ReadonlySet<number>,
   serverPid: number,
   launcherPid?: number,
+  homeDir?: string | null,
 ): ReadonlyMap<number, AgentListener | null> =>
   new Map(
     [...processes].map(([pid, { parentPid, value, secondValue, commandLine }]) => [
@@ -577,6 +608,7 @@ const windowsAgentListeners = (
             owner: secondValue ?? undefined,
             isAgentCli:
               isServerSpawnedChild(parentPid, serverPid, launcherPid) || mcpServers.has(pid),
+            label: inferServerLabel({ processName: null, commandLine, homeDir }),
           }
         : null,
     ]),
@@ -714,6 +746,7 @@ const serversEqual = (
       a.port !== b.port ||
       a.url !== b.url ||
       a.processName !== b.processName ||
+      (a.label ?? null) !== (b.label ?? null) ||
       a.pid !== b.pid ||
       a.terminal?.threadId !== b.terminal?.threadId ||
       a.terminal?.terminalId !== b.terminal?.terminalId ||
@@ -761,6 +794,8 @@ export const make = Effect.gen(function* PortDiscoveryMake() {
   // environment, so a pid is read once while it listens. Cleared while no client retains the
   // scanner, since unscanned pids can be reused.
   const agentThreadsRef = yield* Ref.make<ReadonlyMap<number, AgentListener | null>>(new Map());
+  // Each current owned/configured listener pid's inferred service label, read once while it listens.
+  const serverLabelsRef = yield* Ref.make<ReadonlyMap<number, string | null>>(new Map());
   const agentCommandStopWatchers = new Set<AgentCommandStopWatcher>();
   let runningAgents = 0;
   // Servers can outlive their agent or a restart. Scans are serialized, and each covers
@@ -789,11 +824,27 @@ export const make = Effect.gen(function* PortDiscoveryMake() {
       );
       const threadId = environ === null ? null : parseEnvironThread(environ);
       if (environ === null || threadId === null) return [pid, null] as const;
-      const isDevTools = yield* fileSystem.readFileString(`/proc/${pid}/cmdline`).pipe(
-        Effect.map((cmdline) => DEVTOOLS_PORT_ARGUMENT.test(cmdline)),
-        Effect.orElseSucceed(() => false),
-      );
+      const cmdline = yield* fileSystem
+        .readFileString(`/proc/${pid}/cmdline`)
+        .pipe(Effect.orElseSucceed(() => ""));
+      const isDevTools = DEVTOOLS_PORT_ARGUMENT.test(cmdline);
       if (isDevTools) return [pid, null] as const;
+      const cwdLink = yield* fileSystem
+        .readLink(`/proc/${pid}/cwd`)
+        .pipe(Effect.orElseSucceed(() => null));
+      const envVars = parseEnvironmentVariables(environ, "\0", [
+        "PWD",
+        "npm_package_name",
+        "PNPM_PACKAGE_NAME",
+      ]);
+      const homeDir = hostEnvironment.HOME ?? hostEnvironment.USERPROFILE ?? null;
+      const label = inferServerLabel({
+        processName: null,
+        argv: cmdline.split("\0").filter((entry) => entry.length > 0),
+        cwd: cwdLink ?? envVars.get("PWD") ?? null,
+        packageName: envVars.get("npm_package_name") ?? envVars.get("PNPM_PACKAGE_NAME") ?? null,
+        homeDir,
+      });
       const readStat = (statPid: number) =>
         fileSystem.readFileString(`/proc/${statPid}/stat`).pipe(
           Effect.map(parseProcStat),
@@ -821,6 +872,7 @@ export const make = Effect.gen(function* PortDiscoveryMake() {
           threadId,
           owner: parseListenerOwner(environ),
           isAgentCli: isAgentCli || startedByAgentCli,
+          label,
         },
       ] as const;
     });
@@ -940,21 +992,36 @@ export const make = Effect.gen(function* PortDiscoveryMake() {
             ))
         );
       };
+      const homeDir = hostEnvironment.HOME ?? hostEnvironment.USERPROFILE ?? null;
+      const markedPids = [...rows].flatMap(([pid, row]) => (row.threadId !== null ? [pid] : []));
+      const nativeCommands = yield* MacProcessEnvironment.readMacProcessCommands(markedPids);
       return new Map<number, AgentListener | null>(
-        [...rows].map(([pid, { parent, group, threadId, mcpServer, owner }]) => [
-          pid,
-          threadId === null
-            ? null
-            : {
-                threadId,
-                owner,
-                isAgentCli:
-                  isServerSpawnedChild(parent, process.pid, launcherPid) ||
-                  (!mcpServer &&
-                    isServerSpawnedChild(leaderParent(group), process.pid, launcherPid)) ||
-                  (mcpServer && group === pid && startedByAgentCli(parent)),
-              },
-        ]),
+        [...rows].map(([pid, { parent, group, threadId, mcpServer, owner, command }]) => {
+          if (threadId === null) return [pid, null];
+          const native = nativeCommands.get(pid);
+          const parsedPs = native ? null : splitPsEnvironmentCommand(command);
+          const label = inferServerLabel({
+            processName: null,
+            argv: native?.argv,
+            commandLine: parsedPs?.commandLine,
+            cwd: native?.cwd ?? parsedPs?.cwd ?? null,
+            packageName: native?.packageName ?? parsedPs?.packageName ?? null,
+            homeDir,
+          });
+          return [
+            pid,
+            {
+              threadId,
+              owner,
+              isAgentCli:
+                isServerSpawnedChild(parent, process.pid, launcherPid) ||
+                (!mcpServer &&
+                  isServerSpawnedChild(leaderParent(group), process.pid, launcherPid)) ||
+                (mcpServer && group === pid && startedByAgentCli(parent)),
+              label,
+            },
+          ];
+        }),
       );
     });
     const readWindowsMcpServers = Effect.fnUntraced(function* (
@@ -1006,7 +1073,13 @@ export const make = Effect.gen(function* PortDiscoveryMake() {
           ? Effect.succeed(null)
           : readWindowsMcpServers(processes).pipe(
               Effect.map((mcpServers) =>
-                windowsAgentListeners(processes, mcpServers, process.pid, launcherPid),
+                windowsAgentListeners(
+                  processes,
+                  mcpServers,
+                  process.pid,
+                  launcherPid,
+                  hostEnvironment.HOME ?? hostEnvironment.USERPROFILE ?? null,
+                ),
               ),
             ),
       ),
@@ -1376,6 +1449,138 @@ export const make = Effect.gen(function* PortDiscoveryMake() {
     } satisfies WebProbeSnapshot;
   });
 
+  const withServerLabels = Effect.fnUntraced(function* (snapshot: WebProbeSnapshot) {
+    const servers = [...snapshot.discovered, ...snapshot.configured.values()];
+    const processNameByPid = new Map<number, string | null>();
+    for (const server of servers) {
+      if (server.pid !== null && !processNameByPid.has(server.pid)) {
+        processNameByPid.set(server.pid, server.processName);
+      }
+    }
+    if (processNameByPid.size === 0) return snapshot;
+    const cached = yield* Ref.get(serverLabelsRef);
+    const agentListeners = yield* Ref.get(agentThreadsRef);
+    const homeDir = hostEnvironment.HOME ?? hostEnvironment.USERPROFILE ?? null;
+    const inferred = new Map<number, string | null>();
+    const missingPids: Array<number> = [];
+
+    for (const [pid, processName] of processNameByPid) {
+      if (cached.has(pid)) continue;
+      const agentListener = agentListeners.get(pid);
+      if (agentListener && agentListener.label !== undefined) {
+        inferred.set(pid, agentListener.label ?? inferServerLabel({ processName, homeDir }));
+      } else {
+        missingPids.push(pid);
+      }
+    }
+
+    if (missingPids.length > 0) {
+      if (hostPlatform === "linux") {
+        const rows = yield* Effect.forEach(
+          missingPids,
+          (pid) =>
+            Effect.gen(function* () {
+              const [cmdline, cwdLink] = yield* Effect.all([
+                fileSystem
+                  .readFileString(`/proc/${pid}/cmdline`)
+                  .pipe(Effect.orElseSucceed(() => "")),
+                fileSystem.readLink(`/proc/${pid}/cwd`).pipe(Effect.orElseSucceed(() => null)),
+              ]);
+              const argv = cmdline.split("\0").filter((entry) => entry.length > 0);
+              const label = inferServerLabel({
+                processName: processNameByPid.get(pid) ?? null,
+                argv,
+                cwd: cwdLink,
+                homeDir,
+              });
+              return [pid, label] as const;
+            }),
+          { concurrency: 16 },
+        );
+        for (const [pid, label] of rows) inferred.set(pid, label);
+      } else if (hostPlatform === "win32") {
+        const binding = yield* WindowsProcessEnvironment.NativeBinding;
+        const processes =
+          binding === null
+            ? null
+            : WindowsProcessEnvironment.readNativeWindowsProcessEnvironments(
+                binding,
+                missingPids,
+                "npm_package_name",
+                "PNPM_PACKAGE_NAME",
+              );
+        for (const pid of missingPids) {
+          const proc = processes?.get(pid);
+          inferred.set(
+            pid,
+            inferServerLabel({
+              processName: processNameByPid.get(pid) ?? null,
+              commandLine: proc?.commandLine,
+              packageName: proc?.value ?? proc?.secondValue ?? null,
+              homeDir,
+            }),
+          );
+        }
+      } else {
+        const binding = yield* MacProcessEnvironment.NativeBinding;
+        const nativeCommands =
+          binding === null
+            ? new Map<number, MacProcessEnvironment.MacProcessCommand>()
+            : yield* MacProcessEnvironment.readMacProcessCommands(missingPids);
+        // Only spawn `ps` when native FFI is unavailable; a live PID missing from sysctl is exited or inaccessible.
+        const psLines =
+          binding !== null
+            ? new Map<number, string>()
+            : yield* processRunner
+                .run({
+                  command: "ps",
+                  args: ["-ww", "-o", "pid=,args=", "-p", missingPids.join(",")],
+                  timeout: Duration.millis(PS_TIMEOUT_MS),
+                  maxOutputBytes: PS_MAX_OUTPUT_BYTES,
+                })
+                .pipe(
+                  Effect.map((result) =>
+                    result.code === 0 ? parsePsCommandLines(result.stdout) : new Map(),
+                  ),
+                  Effect.orElseSucceed(() => new Map<number, string>()),
+                );
+        for (const pid of missingPids) {
+          const native = nativeCommands.get(pid);
+          inferred.set(
+            pid,
+            inferServerLabel({
+              processName: processNameByPid.get(pid) ?? null,
+              argv: native?.argv,
+              commandLine: native ? undefined : psLines.get(pid),
+              cwd: native?.cwd ?? null,
+              packageName: native?.packageName ?? null,
+              homeDir,
+            }),
+          );
+        }
+      }
+    }
+
+    const nextCache = new Map<number, string | null>();
+    for (const pid of processNameByPid.keys()) {
+      const value = cached.has(pid) ? (cached.get(pid) ?? null) : (inferred.get(pid) ?? null);
+      nextCache.set(pid, value);
+    }
+    yield* Ref.set(serverLabelsRef, nextCache);
+
+    const attachLabel = (server: DiscoveredLocalServer): DiscoveredLocalServer => {
+      if (server.pid === null || server.label !== undefined) return server;
+      const label = nextCache.get(server.pid) ?? null;
+      return label === null ? server : { ...server, label };
+    };
+    return {
+      discovered: snapshot.discovered.map(attachLabel),
+      configured: new Map(
+        [...snapshot.configured].map(([key, server]) => [key, attachLabel(server)]),
+      ),
+    } satisfies WebProbeSnapshot;
+  });
+
   const recoverProcessProbeFailure =
     (probe: "lsof" | "windows-listeners") => (error: ProcessRunner.ProcessRunError) =>
       Effect.logDebug("preview port process probe failed; probing configured URLs only", {
@@ -1484,17 +1689,18 @@ export const make = Effect.gen(function* PortDiscoveryMake() {
           ProcessTimeoutError: recoverWindowsProbeFailure,
         }),
       );
-      return yield* withWindowsProcessNames(
-        yield* probeWebServers(listeners ?? [], configuredUrls),
+      return yield* withServerLabels(
+        yield* withWindowsProcessNames(yield* probeWebServers(listeners ?? [], configuredUrls)),
       );
     }
     const { listeners } = yield* scanUnixListeners(resolveOwners);
-    return yield* probeWebServers(listeners, configuredUrls);
+    return yield* withServerLabels(yield* probeWebServers(listeners, configuredUrls));
   });
 
   const clearOwnerCaches = Effect.gen(function* () {
     yield* Ref.set(socketOwnersRef, new Map());
     yield* Ref.set(socketOwnerMissesRef, new Map());
+    yield* Ref.set(serverLabelsRef, new Map());
     const threads = yield* Ref.getAndSet(agentThreadsRef, new Map());
     if ([...threads.values()].some((listener) => listener !== null)) requestedAgentScan += 1;
   });

@@ -6,7 +6,7 @@ import {
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { AuthOrchestrationReadScope } from "@t3tools/contracts/auth";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
-import type { DiscoveredLocalServer } from "@t3tools/contracts/preview";
+import { discoveredLocalServerLabel, type DiscoveredLocalServer } from "@t3tools/contracts/preview";
 import { useGT, useMessages } from "gt-react-native";
 import { useState } from "react";
 
@@ -68,7 +68,7 @@ export function useThreadServersMenu(
     items: servers.map((server) => ({
       id: `stop-server-${server.pid}:${server.port}`,
       title: gt`Stop localhost:${{ port: server.port }}`,
-      subtitle: server.processName ?? undefined,
+      subtitle: discoveredLocalServerLabel(server) ?? undefined,
       icon: "stop.fill",
       destructive: true,
       disabled: !canStop || server.pid === null || stoppingKey !== null,

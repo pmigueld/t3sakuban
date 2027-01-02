@@ -117,3 +117,58 @@ export const readMacProcessLaunches = Effect.fn("process.readMacProcessLaunches"
     parseMacProcessLaunch(output, length, variable),
   );
 });
+
+export interface MacProcessCommand {
+  readonly argv: ReadonlyArray<string>;
+  readonly cwd: string | null;
+  readonly packageName: string | null;
+}
+
+/**
+ * Parses `argv` plus `PWD` and `npm_package_name` / `PNPM_PACKAGE_NAME` from a `KERN_PROCARGS2`
+ * buffer.
+ */
+function parseMacProcessCommand(output: Buffer, length: number): MacProcessCommand {
+  const argumentCount = output.readInt32LE(0);
+  const fields = output.toString("utf8", 4, length).split("\0");
+  let firstArgument = 1;
+  while (fields[firstArgument] === "") firstArgument++;
+  if (argumentCount <= 0) {
+    return {
+      argv: fields[0] ? [fields[0]] : [],
+      cwd: null,
+      packageName: null,
+    };
+  }
+  const argv = fields
+    .slice(firstArgument, firstArgument + argumentCount)
+    .filter((entry) => entry.length > 0);
+  const env = fields.slice(firstArgument + argumentCount);
+  let cwd: string | null = null;
+  let packageName: string | null = null;
+  for (const entry of env) {
+    if (cwd === null && entry.startsWith("PWD=")) {
+      const value = entry.slice(4).trim();
+      if (value.length > 0) cwd = value;
+    } else if (packageName === null && entry.startsWith("npm_package_name=")) {
+      const value = entry.slice("npm_package_name=".length).trim();
+      if (value.length > 0) packageName = value;
+    } else if (packageName === null && entry.startsWith("PNPM_PACKAGE_NAME=")) {
+      const value = entry.slice("PNPM_PACKAGE_NAME=".length).trim();
+      if (value.length > 0) packageName = value;
+    }
+    if (cwd !== null && packageName !== null) break;
+  }
+  return { argv, cwd, packageName };
+}
+
+/** Reads `argv`, `PWD`, and package name for `pids` via `KERN_PROCARGS2` without spawning `ps`. */
+export const readMacProcessCommands = Effect.fn("process.readMacProcessCommands")(function* (
+  pids: ReadonlyArray<number>,
+) {
+  const binding = yield* NativeBinding;
+  if (binding === null || pids.length === 0) {
+    return new Map<number, MacProcessCommand>();
+  }
+  return readProcessArguments(binding, pids, parseMacProcessCommand);
+});

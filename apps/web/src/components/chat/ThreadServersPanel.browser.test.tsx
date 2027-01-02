@@ -36,9 +36,10 @@ const makePresentation = (options?: {
 const mocks = vi.hoisted(() => ({
   shell: { openExternal: vi.fn(async (_url: string) => undefined) },
   presentationAtom: null as Atom.Writable<ReturnType<typeof makePresentation> | null> | null,
+  servers: [] as ReadonlyArray<DiscoveredLocalServer>,
 }));
 
-const servers: ReadonlyArray<DiscoveredLocalServer> = Array.from(
+const defaultServers: ReadonlyArray<DiscoveredLocalServer> = Array.from(
   { length: 10 },
   (_, index) =>
     ({
@@ -109,14 +110,15 @@ vi.mock(import("../../localApi"), async (importOriginal) => ({
 }));
 vi.mock(import("../../portDiscoveryState"), async (importOriginal) => ({
   ...(await importOriginal()),
-  useThreadDiscoveredPorts: () => servers,
+  useThreadDiscoveredPorts: () => mocks.servers,
 }));
 
 import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { act, render } from "../../../test/render";
 import { ThreadServersPanel } from "./ThreadServersPanel";
 
-function setup() {
+function setup(servers: ReadonlyArray<DiscoveredLocalServer> = defaultServers) {
+  mocks.servers = servers;
   appAtomRegistry.set(mocks.presentationAtom!, makePresentation());
   mocks.shell.openExternal.mockClear();
 }
@@ -174,4 +176,32 @@ it("skips re-renders on unrelated environment config updates when servers are li
   await expect
     .element(page.getByRole("button", { name: "Stop localhost:3000" }))
     .toBeInTheDocument();
+});
+
+it("displays the service label as the primary row title with localhost:port in the subtitle", async () => {
+  setup([
+    {
+      host: "localhost",
+      pid: 8101,
+      port: 8282,
+      url: "http://localhost:8282",
+      terminal: null,
+      processName: "node",
+      label: "web (Vite)",
+    } as DiscoveredLocalServer,
+    {
+      host: "localhost",
+      pid: 8102,
+      port: 16322,
+      url: "http://localhost:16322",
+      terminal: null,
+      processName: "node",
+      label: "server",
+    } as DiscoveredLocalServer,
+  ]);
+  await using _screen = await render(panel("labeled"));
+  await expect.element(page.getByText("web (Vite)", { exact: true })).toBeVisible();
+  await expect.element(page.getByText("localhost:8282 · Agent", { exact: true })).toBeVisible();
+  await expect.element(page.getByText("server", { exact: true })).toBeVisible();
+  await expect.element(page.getByText("localhost:16322 · Agent", { exact: true })).toBeVisible();
 });
