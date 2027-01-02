@@ -1,14 +1,22 @@
-import type { Section, SpecWorkspace } from "@t3tools/shared/sakuban";
+import {
+  artifactWikilinkTarget,
+  type Section,
+  type SpecArtifactKind,
+  type SpecWorkspace,
+} from "@t3tools/shared/sakuban";
 import { T, useGT } from "gt-react";
-import { useEffect, useRef, useState, type KeyboardEvent } from "react";
+import { useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
 
+import { Badge } from "~/components/ui/badge";
 import { Button } from "~/components/ui/button";
-import { isMacPlatform } from "~/lib/utils";
+import { Kbd } from "~/components/ui/kbd";
+import { cn, isMacPlatform } from "~/lib/utils";
 
 export interface SakubanSectionEditorProps {
   readonly section: Section;
   readonly workspace: SpecWorkspace;
   readonly saving?: boolean;
+  readonly titleClassName?: string | undefined;
   readonly onSave: (title: string, body: string) => void | Promise<unknown>;
   readonly onCancel: () => void;
   readonly onDirtyChange?: (dirty: boolean) => void;
@@ -26,15 +34,62 @@ function activeWikilinkQuery(
   return { start: open, query: fragment };
 }
 
+const MAX_SUGGESTIONS = 6;
+/** Kept for diagrams and statecharts when sections alone would fill the list. */
+const ARTIFACT_SUGGESTIONS = 3;
+
+interface WikilinkSuggestion {
+  readonly key: string;
+  readonly title: string;
+  readonly detail: string;
+  readonly link: string;
+  readonly artifactKind: SpecArtifactKind | null;
+}
+
+function suggestWikilinks(
+  workspace: SpecWorkspace,
+  ownRef: string,
+  rawQuery: string,
+): WikilinkSuggestion[] {
+  const query = rawQuery.trim().toLowerCase();
+  const matches = (...names: string[]) => names.some((name) => name.toLowerCase().includes(query));
+  const artifacts = workspace.artifacts
+    .map((artifact) => ({ artifact, target: artifactWikilinkTarget(workspace, artifact) }))
+    .filter(({ artifact, target }) => matches(artifact.name, target, artifact.path));
+  const sections = workspace.sections
+    .filter((section) => section.ref !== ownRef && matches(section.title, section.ref))
+    .slice(0, MAX_SUGGESTIONS - Math.min(artifacts.length, ARTIFACT_SUGGESTIONS));
+  return [
+    ...sections.map((section): WikilinkSuggestion => ({
+      key: section.ref,
+      title: section.title,
+      detail: section.ref,
+      link: `[[${section.ref}|${section.title}]]`,
+      artifactKind: null,
+    })),
+    ...artifacts
+      .slice(0, MAX_SUGGESTIONS - sections.length)
+      .map(({ artifact, target }): WikilinkSuggestion => ({
+        key: `${artifact.kind}:${artifact.path}`,
+        title: artifact.name,
+        detail: artifact.path,
+        link: `[[${target}|${artifact.name}]]`,
+        artifactKind: artifact.kind,
+      })),
+  ];
+}
+
 export function SakubanSectionEditor({
   section,
   workspace,
   saving = false,
+  titleClassName,
   onSave,
   onCancel,
   onDirtyChange,
 }: SakubanSectionEditorProps) {
   const gt = useGT();
+  const suggestionsListboxId = useId();
   const [title, setTitle] = useState(section.title);
   const [body, setBody] = useState(section.body);
   const [cursorPos, setCursorPos] = useState(0);
@@ -71,25 +126,14 @@ export function SakubanSectionEditor({
   }, []);
 
   const wikilink = activeWikilinkQuery(body, cursorPos);
-  const suggestions = wikilink
-    ? workspace.sections
-        .filter((candidate) => {
-          if (candidate.ref === section.ref) return false;
-          const q = wikilink.query.toLowerCase();
-          return (
-            q.length === 0 ||
-            candidate.title.toLowerCase().includes(q) ||
-            candidate.ref.toLowerCase().includes(q)
-          );
-        })
-        .slice(0, 6)
-    : [];
+  const suggestions = wikilink ? suggestWikilinks(workspace, section.ref, wikilink.query) : [];
+  const activeSuggestionIdx =
+    suggestions.length > 0 ? Math.min(highlightIdx, suggestions.length - 1) : 0;
 
-  const insertWikilink = (target: Section) => {
+  const insertWikilink = ({ link }: WikilinkSuggestion) => {
     if (!wikilink) return;
     const before = body.slice(0, wikilink.start);
     const after = body.slice(cursorPos);
-    const link = `[[${target.ref}|${target.title}]]`;
     const next = `${before}${link}${after}`;
     const nextCursor = before.length + link.length;
     setBody(next);
@@ -139,16 +183,16 @@ export function SakubanSectionEditor({
     if (suggestions.length > 0) {
       if (event.key === "ArrowDown") {
         event.preventDefault();
-        setHighlightIdx((idx) => (idx + 1) % suggestions.length);
+        setHighlightIdx((activeSuggestionIdx + 1) % suggestions.length);
         return;
       }
       if (event.key === "ArrowUp") {
         event.preventDefault();
-        setHighlightIdx((idx) => (idx - 1 + suggestions.length) % suggestions.length);
+        setHighlightIdx((activeSuggestionIdx - 1 + suggestions.length) % suggestions.length);
         return;
       }
       if (event.key === "Enter" || event.key === "Tab") {
-        const picked = suggestions[highlightIdx] ?? suggestions[0];
+        const picked = suggestions[activeSuggestionIdx] ?? suggestions[0];
         if (picked) {
           event.preventDefault();
           insertWikilink(picked);
@@ -169,11 +213,10 @@ export function SakubanSectionEditor({
   };
 
   return (
-    <div
-      className="flex flex-col gap-2 rounded-lg border border-primary/40 bg-card p-3 shadow-sm"
-      onClick={(event) => event.stopPropagation()}
-    >
+    <div className="flex flex-col gap-2" onClick={(event) => event.stopPropagation()}>
       <input
+        dir="auto"
+        aria-label={gt`Section title`}
         ref={titleRef}
         type="text"
         value={title}
@@ -184,10 +227,21 @@ export function SakubanSectionEditor({
         }}
         onKeyDown={handleTitleKeyDown}
         placeholder={gt`Section title`}
-        className="w-full bg-transparent text-sm font-semibold text-foreground outline-none placeholder:text-muted-foreground/60"
+        className={cn(
+          "w-full border-b border-transparent bg-transparent pb-0.5 text-foreground caret-primary outline-none transition-colors placeholder:text-muted-foreground/60 focus:border-primary/40 focus-visible:outline-hidden",
+          titleClassName ?? "text-base leading-snug font-semibold",
+        )}
       />
       <div className="relative">
         <textarea
+          dir="auto"
+          aria-label={gt`Section body`}
+          aria-controls={suggestions.length > 0 ? suggestionsListboxId : undefined}
+          aria-activedescendant={
+            suggestions.length > 0
+              ? `${suggestionsListboxId}-option-${activeSuggestionIdx}`
+              : undefined
+          }
           ref={bodyRef}
           value={body}
           disabled={saving}
@@ -202,43 +256,63 @@ export function SakubanSectionEditor({
             setCursorPos(event.currentTarget.selectionStart ?? 0);
           }}
           onKeyDown={handleBodyKeyDown}
-          placeholder={gt`Write specification prose... Type [[ to link another section.`}
+          placeholder={gt`Write specification prose... Type [[ to link a section, diagram, or statechart.`}
           rows={4}
-          className="w-full resize-none bg-transparent font-mono text-xs leading-relaxed text-foreground/90 outline-none placeholder:text-muted-foreground/50"
+          className="w-full resize-none bg-transparent font-mono text-xs leading-relaxed text-foreground/90 caret-primary outline-none placeholder:text-muted-foreground/50 focus-visible:outline-hidden"
         />
         {suggestions.length > 0 ? (
-          <div className="absolute right-0 left-0 z-20 mt-1 max-h-48 overflow-y-auto rounded-md border border-border bg-popover p-1 shadow-md">
+          <div
+            id={suggestionsListboxId}
+            role="listbox"
+            aria-label={gt`Link suggestions`}
+            className="absolute right-0 left-0 z-20 mt-1 max-h-48 overflow-y-auto rounded-md border border-border bg-(--sakuban-paper-active) p-1 shadow-lg"
+          >
             {suggestions.map((candidate, index) => (
               <button
-                key={candidate.ref}
+                key={candidate.key}
+                id={`${suggestionsListboxId}-option-${index}`}
                 type="button"
-                onMouseDown={(event) => {
-                  event.preventDefault();
-                  insertWikilink(candidate);
-                }}
-                className={`flex w-full items-center justify-between gap-2 rounded px-2 py-1 text-left text-xs ${
-                  index === highlightIdx
-                    ? "bg-accent text-accent-foreground"
-                    : "text-foreground hover:bg-accent/60"
+                role="option"
+                aria-selected={index === activeSuggestionIdx}
+                onMouseDown={(event) => event.preventDefault()}
+                onClick={() => insertWikilink(candidate)}
+                className={`flex w-full items-center justify-between gap-2 rounded px-2 py-1 text-start text-xs text-foreground ${
+                  index === activeSuggestionIdx ? "bg-foreground/10" : "hover:bg-foreground/5"
                 }`}
               >
-                <span className="truncate font-medium">{candidate.title}</span>
-                <span className="shrink-0 font-mono text-2xs text-muted-foreground">
-                  {candidate.ref}
+                <span className="flex min-w-0 items-center gap-1.5">
+                  <span dir="auto" className="truncate font-medium">
+                    {candidate.title}
+                  </span>
+                  {candidate.artifactKind === null ? null : (
+                    <Badge size="sm" variant="secondary">
+                      {candidate.artifactKind === "diagram" ? <T>Diagram</T> : <T>Statechart</T>}
+                    </Badge>
+                  )}
+                </span>
+                <span
+                  dir="ltr"
+                  className="max-w-1/2 shrink-0 truncate font-mono text-2xs text-muted-foreground"
+                >
+                  {candidate.detail}
                 </span>
               </button>
             ))}
           </div>
         ) : null}
       </div>
-      <div className="flex items-center justify-between gap-2 border-t border-border/60 pt-2">
-        <span className="text-2xs text-muted-foreground">
+      <div className="flex items-center justify-between gap-2 pt-1">
+        <span className="inline-flex items-center gap-1 text-2xs text-muted-foreground">
           {confirmDiscard ? (
             <T>Unsaved changes. Press Esc again to discard.</T>
-          ) : isMac ? (
-            <T>⌘↵ save · Esc cancel</T>
           ) : (
-            <T>Ctrl+↵ save · Esc cancel</T>
+            <>
+              <Kbd>{isMac ? "⌘↵" : "Ctrl+↵"}</Kbd>
+              <T>save</T>
+              <span aria-hidden>·</span>
+              <Kbd>Esc</Kbd>
+              <T>cancel</T>
+            </>
           )}
         </span>
         <div className="flex items-center gap-1.5">

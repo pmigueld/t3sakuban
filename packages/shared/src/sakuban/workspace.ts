@@ -1,7 +1,16 @@
 import { chapterKeyOf, parseChapter, slugify } from "./parse.ts";
-import type { Chapter, LinkTarget, ResolvedLink, Section, SpecFileData } from "./types.ts";
+import type {
+  Chapter,
+  LinkTarget,
+  ResolvedLink,
+  Section,
+  SpecArtifactDescriptor,
+  SpecFileData,
+} from "./types.ts";
 
 export interface SpecWorkspace {
+  artifacts: readonly SpecArtifactDescriptor[];
+  artifactByPath: ReadonlyMap<string, SpecArtifactDescriptor>;
   chapters: Chapter[];
   chapterByKey: Map<string, Chapter>;
   sectionByRef: Map<string, Section>;
@@ -47,7 +56,11 @@ function unchangedChapter(previous: SpecWorkspace | undefined, file: SpecFileDat
     : null;
 }
 
-export function buildWorkspace(files: SpecFileData[], previous?: SpecWorkspace): SpecWorkspace {
+export function buildWorkspace(
+  files: SpecFileData[],
+  previous?: SpecWorkspace,
+  artifacts: readonly SpecArtifactDescriptor[] = [],
+): SpecWorkspace {
   const reused = new Set<Chapter>();
   const chapters = [...files]
     .sort((a, b) => comparePaths(a.path, b.path))
@@ -67,7 +80,14 @@ export function buildWorkspace(files: SpecFileData[], previous?: SpecWorkspace):
       sections.push(section);
     }
   }
-  const ws = { chapters, chapterByKey, sectionByRef, sections };
+  const ws = {
+    artifacts,
+    artifactByPath: new Map(artifacts.map((a) => [a.path, a])),
+    chapters,
+    chapterByKey,
+    sectionByRef,
+    sections,
+  };
   if (previous) indexWorkspace(ws, previous);
   return ws;
 }
@@ -296,6 +316,44 @@ export function resolveLink(
   link: LinkTarget,
 ): ResolvedLink {
   if (link.chapter) {
+    const target = link.chapter.toLowerCase();
+    const prefix = /^(diagram|statechart):/.exec(target);
+    const kind =
+      prefix?.[1] ??
+      (target.endsWith(".png")
+        ? "diagram"
+        : target.endsWith(".machine.json")
+          ? "statechart"
+          : null);
+    if (kind) {
+      const rawQuery = link.chapter.slice(prefix?.[0].length ?? 0).trim();
+      const query = target.slice(prefix?.[0].length ?? 0).trim();
+      if (!query) return { kind: "broken" };
+      const suffix = kind === "diagram" ? /(?:\.excalidraw)?\.png$/ : /\.machine\.json$/;
+      const base = query.replace(suffix, "");
+      const slug = slugify(base);
+      const artifacts = ws.artifacts.filter((a) => a.kind === kind);
+      const exactLiteral = artifacts.filter((a) => a.path === rawQuery);
+      const exact =
+        exactLiteral.length > 0
+          ? exactLiteral
+          : artifacts.filter((a) => a.path.toLowerCase() === query);
+      const matches =
+        exact.length > 0 || query.includes("/")
+          ? exact
+          : artifacts.filter(
+              (a) =>
+                a.path.toLowerCase().split("/").pop()?.replace(suffix, "") === base ||
+                a.name.toLowerCase() === base ||
+                (slug && slugify(a.name) === slug),
+            );
+      if (matches.length > 1)
+        return { kind: "ambiguous", candidates: matches.map((a) => a.path).sort(comparePaths) };
+      const artifact = matches[0];
+      return artifact
+        ? { kind: artifact.kind, path: artifact.path, name: artifact.name }
+        : { kind: "broken" };
+    }
     const chapter = resolveChapter(ws, link.chapter);
     if (!chapter) return { kind: "broken" };
     if (!link.sectionId) return { kind: "chapter", chapterKey: chapter.key };
@@ -306,6 +364,23 @@ export function resolveLink(
   const local = here && resolveFragment(ws, here, link.sectionId);
   if (local) return local;
   return pick(linkIndexOf(ws).sectionsById.get(link.sectionId) ?? []) ?? { kind: "broken" };
+}
+
+/** The shortest link target that leads to this artifact alone, or else its exact path. */
+export function artifactWikilinkTarget(
+  ws: SpecWorkspace,
+  artifact: Pick<SpecArtifactDescriptor, "kind" | "path">,
+): string {
+  const slug =
+    artifact.kind === "diagram"
+      ? artifact.path.replace(/^diagrams\//i, "").replace(/(?:\.excalidraw)?\.png$/i, "")
+      : artifact.path.replace(/^statecharts\//i, "").replace(/\.machine\.json$/i, "");
+  if (slug.includes("/")) return artifact.path;
+  const target = `${artifact.kind}:${slug}`;
+  const resolved = resolveLink(ws, "", { chapter: target, sectionId: null, label: null });
+  return resolved.kind === artifact.kind && resolved.path === artifact.path
+    ? target
+    : artifact.path;
 }
 
 export function resolveStoredRef(ws: SpecWorkspace, ref: string): Section | null {

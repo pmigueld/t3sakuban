@@ -6,6 +6,7 @@ import {
   ThreadId,
   TrimmedNonEmptyString,
 } from "./baseSchemas.ts";
+import { ChatAttachment, ChatAttachmentId } from "./chatAttachment.ts";
 
 export const SakubanRunScope = Schema.Literals(["slice", "chain"]);
 export type SakubanRunScope = typeof SakubanRunScope.Type;
@@ -26,6 +27,23 @@ export const SakubanSpecFile = Schema.Struct({
   mtimeMs: Schema.Number,
 });
 export type SakubanSpecFile = typeof SakubanSpecFile.Type;
+
+export const SakubanArtifactKind = Schema.Literals(["diagram", "statechart"]);
+export type SakubanArtifactKind = typeof SakubanArtifactKind.Type;
+
+export const SakubanSpecArtifact = Schema.Struct({
+  kind: SakubanArtifactKind,
+  path: TrimmedNonEmptyString,
+  name: Schema.String,
+  hash: TrimmedNonEmptyString,
+  contextHash: TrimmedNonEmptyString,
+  sizeBytes: NonNegativeInt,
+  mtimeMs: Schema.Number,
+  width: Schema.optional(Schema.NullOr(NonNegativeInt)),
+  height: Schema.optional(Schema.NullOr(NonNegativeInt)),
+  summaryText: Schema.String,
+});
+export type SakubanSpecArtifact = typeof SakubanSpecArtifact.Type;
 
 export const SakubanGitState = Schema.Struct({
   branch: Schema.NullOr(Schema.String),
@@ -87,6 +105,7 @@ export const SakubanWorkspaceSnapshot = Schema.Struct({
   hasGit: Schema.Boolean,
   git: Schema.NullOr(SakubanGitState),
   files: Schema.Array(SakubanSpecFile),
+  artifacts: Schema.optional(Schema.Array(SakubanSpecArtifact)),
 });
 export type SakubanWorkspaceSnapshot = typeof SakubanWorkspaceSnapshot.Type;
 
@@ -141,6 +160,80 @@ export const SakubanRenameChapterResult = Schema.Struct({
 });
 export type SakubanRenameChapterResult = typeof SakubanRenameChapterResult.Type;
 
+/** Takes exactly one image source: a pending upload, or the PNG inline. */
+export const SakubanWriteDiagramInput = Schema.Struct({
+  projectId: ProjectId,
+  path: TrimmedNonEmptyString,
+  uploadAttachmentId: Schema.optional(ChatAttachmentId),
+  pngBase64: Schema.optional(TrimmedNonEmptyString),
+  baseHash: Schema.NullOr(TrimmedNonEmptyString),
+});
+export type SakubanWriteDiagramInput = typeof SakubanWriteDiagramInput.Type;
+
+export const SakubanWriteDiagramResult = Schema.Union([
+  Schema.Struct({
+    status: Schema.Literal("ok"),
+    artifact: SakubanSpecArtifact,
+  }),
+  Schema.Struct({
+    status: Schema.Literal("conflict"),
+    current: Schema.NullOr(SakubanSpecArtifact),
+  }),
+]);
+export type SakubanWriteDiagramResult = typeof SakubanWriteDiagramResult.Type;
+
+export const SakubanReadStatechartInput = Schema.Struct({
+  projectId: ProjectId,
+  path: TrimmedNonEmptyString,
+});
+export type SakubanReadStatechartInput = typeof SakubanReadStatechartInput.Type;
+
+export const SakubanReadStatechartResult = Schema.Struct({
+  artifact: SakubanSpecArtifact,
+  content: Schema.String,
+});
+export type SakubanReadStatechartResult = typeof SakubanReadStatechartResult.Type;
+
+export const SakubanWriteStatechartInput = Schema.Struct({
+  projectId: ProjectId,
+  path: TrimmedNonEmptyString,
+  content: Schema.String,
+  baseHash: Schema.NullOr(TrimmedNonEmptyString),
+});
+export type SakubanWriteStatechartInput = typeof SakubanWriteStatechartInput.Type;
+
+export const SakubanWriteStatechartResult = Schema.Union([
+  Schema.Struct({
+    status: Schema.Literal("ok"),
+    artifact: SakubanSpecArtifact,
+    content: Schema.String,
+  }),
+  Schema.Struct({
+    status: Schema.Literal("conflict"),
+    current: Schema.NullOr(SakubanSpecArtifact),
+    currentContent: Schema.NullOr(Schema.String),
+  }),
+]);
+export type SakubanWriteStatechartResult = typeof SakubanWriteStatechartResult.Type;
+
+export const SakubanDeleteArtifactInput = Schema.Struct({
+  projectId: ProjectId,
+  path: TrimmedNonEmptyString,
+  baseHash: TrimmedNonEmptyString,
+});
+export type SakubanDeleteArtifactInput = typeof SakubanDeleteArtifactInput.Type;
+
+export const SakubanDeleteArtifactResult = Schema.Union([
+  Schema.Struct({
+    status: Schema.Literal("ok"),
+  }),
+  Schema.Struct({
+    status: Schema.Literal("conflict"),
+    current: Schema.NullOr(SakubanSpecArtifact),
+  }),
+]);
+export type SakubanDeleteArtifactResult = typeof SakubanDeleteArtifactResult.Type;
+
 export const SakubanCompileContextInput = Schema.Struct({
   projectId: ProjectId,
   sectionRef: TrimmedNonEmptyString,
@@ -158,6 +251,8 @@ export const SakubanCompileContextResult = Schema.Struct({
   parts: Schema.Array(SakubanContextPart),
   includedRefs: Schema.Array(Schema.String),
   coveredRefs: Schema.Array(Schema.String),
+  referencedDiagramPaths: Schema.optional(Schema.Array(Schema.String)),
+  referencedStatechartPaths: Schema.optional(Schema.Array(Schema.String)),
 });
 export type SakubanCompileContextResult = typeof SakubanCompileContextResult.Type;
 
@@ -166,6 +261,8 @@ export const SakubanPrepareLaunchInput = Schema.Struct({
   sectionRef: TrimmedNonEmptyString,
   scope: SakubanRunScope,
   expectedRevision: Schema.optional(TrimmedNonEmptyString),
+  /** Number of threads being launched; each needs its own pending attachment copies. */
+  attachmentCopies: Schema.optional(NonNegativeInt),
 });
 export type SakubanPrepareLaunchInput = typeof SakubanPrepareLaunchInput.Type;
 
@@ -180,6 +277,9 @@ export const SakubanPrepareLaunchResult = Schema.Struct({
   promptText: Schema.String,
   chars: NonNegativeInt,
   coveredRefs: Schema.Array(Schema.String),
+  /** One attachment set per requested copy. */
+  attachmentSets: Schema.optional(Schema.Array(Schema.Array(ChatAttachment))),
+  referencedDiagramPaths: Schema.optional(Schema.Array(Schema.String)),
 });
 export type SakubanPrepareLaunchResult = typeof SakubanPrepareLaunchResult.Type;
 

@@ -1,19 +1,45 @@
 import { useAtomValue } from "@effect/atom-react";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
 import { revisionedQuery } from "@t3tools/client-runtime/state/revisionedQuery";
+import { atomCommandFailureMessage } from "@t3tools/client-runtime/state/runtime";
 import type { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
-import type { RunScope, Section, SpecFileData } from "@t3tools/shared/sakuban";
+import {
+  parseStatechartConfig,
+  statechartNameFromPath,
+  statechartToMermaid,
+  type RunScope,
+  type Section,
+  type SpecArtifactDescriptor,
+  type SpecFileData,
+} from "@t3tools/shared/sakuban";
 import { msg, T, useGT, useMessages, Var } from "gt-react";
-import { GitCommitHorizontalIcon, XIcon } from "lucide-react";
-import { useState } from "react";
+import { GitCommitHorizontalIcon } from "lucide-react";
+import {
+  Suspense,
+  useEffect,
+  useEffectEvent,
+  useState,
+  type ReactElement,
+  type ReactNode,
+} from "react";
 
+import { ExpandedImageDialog } from "~/components/chat/ExpandedImageDialog";
+import { MermaidDiagram } from "~/components/chat/MermaidDiagram";
+import { joinHostPath } from "~/components/files/filePath";
+import { useFileUrl } from "~/components/files/useFileUrl";
 import { Badge } from "~/components/ui/badge";
 import { Button } from "~/components/ui/button";
 import { Input } from "~/components/ui/input";
+import { Spinner } from "~/components/ui/spinner";
+import { toastManager } from "~/components/ui/toast";
+import { openInEditorMenuLabel } from "~/editorLabels";
+import { useOpenInPreferredEditor, usePreferredEditor } from "~/editorPreferences";
 import { cn } from "~/lib/utils";
 import { useEnvironmentQuery } from "~/state/query";
 import { sakubanEnvironment } from "~/state/sakuban";
+import { environmentServerConfigsAtom } from "~/state/server";
 import { RelativeTime } from "../RelativeTime";
+import { SakubanInlineAlert, SakubanPanelHeader } from "./SakubanAuxPanel";
 import { DiffPreview, SakubanProposalReview } from "./SakubanProposalReview";
 import { SakubanThreadDot, useThreadModelLabel } from "./SakubanThreadStatus";
 
@@ -69,28 +95,22 @@ export function SakubanHistoryPanel({
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      <div className="flex shrink-0 items-start justify-between gap-2 border-b border-border/60 px-4 py-3">
-        <div className="flex min-w-0 flex-col gap-0.5">
-          <h2 className="truncate text-sm font-semibold text-foreground">
-            <T>Spec history</T>
-          </h2>
-          <div className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
-            {gitBranch ? (
-              <T>
-                Branch{" "}
-                <span className="font-mono text-foreground">
-                  <Var>{gitBranch}</Var>
-                </span>
-              </T>
-            ) : (
-              <T>Checkpoint spec changes and review commit history.</T>
-            )}
-          </div>
-        </div>
-        <Button size="icon-xs" variant="ghost-muted" aria-label={gt`Close`} onClick={onClose}>
-          <XIcon />
-        </Button>
-      </div>
+      <SakubanPanelHeader
+        title={<T>Spec history</T>}
+        subtitle={
+          gitBranch ? (
+            <T>
+              Branch{" "}
+              <span dir="ltr" className="font-mono wrap-anywhere text-foreground">
+                <Var>{gitBranch}</Var>
+              </span>
+            </T>
+          ) : (
+            <T>Checkpoint spec changes and review commit history.</T>
+          )
+        }
+        onClose={onClose}
+      />
 
       <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-4 py-3">
         {dirtySpecFiles.length > 0 ? (
@@ -150,9 +170,9 @@ export function SakubanHistoryPanel({
             {section ? (
               <T>
                 Commits touching{" "}
-                <span className="text-foreground">
+                <bdi className="text-foreground">
                   <Var>{section.title}</Var>
-                </span>
+                </bdi>
               </T>
             ) : (
               <T>Recent commits</T>
@@ -160,16 +180,16 @@ export function SakubanHistoryPanel({
           </h3>
 
           {historyQuery.error && !historyQuery.data ? (
-            <div className="flex flex-col items-start gap-2 rounded-lg border border-destructive/30 bg-destructive/5 p-3">
-              <p className="text-xs text-destructive-foreground">{historyQuery.error}</p>
-              <Button size="xs" variant="outline" onClick={() => historyQuery.refresh()}>
-                <T>Retry</T>
-              </Button>
-            </div>
+            <SakubanInlineAlert
+              variant="error"
+              message={historyQuery.error}
+              onRetry={() => historyQuery.refresh()}
+            />
           ) : historyQuery.isPending ? (
-            <p className="text-xs text-muted-foreground">
+            <div role="status" className="flex items-center gap-1.5 text-xs text-muted-foreground">
+              <Spinner size="xs" tone="muted" role="presentation" aria-hidden="true" />
               <T>Loading history…</T>
-            </p>
+            </div>
           ) : commits.length === 0 ? (
             <p className="text-xs text-muted-foreground">
               <T>No commits found for this section yet.</T>
@@ -213,6 +233,7 @@ function ProposalThreadTab({
   return (
     <button
       type="button"
+      aria-pressed={selected}
       onClick={onSelect}
       className={cn(
         "inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs font-medium transition-colors focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
@@ -234,6 +255,7 @@ export function SakubanProposalsPanel({
   selectedThreadId,
   onSelectThread,
   currentFiles,
+  artifacts,
   onApplied,
   onClose,
 }: {
@@ -243,10 +265,10 @@ export function SakubanProposalsPanel({
   readonly selectedThreadId: ThreadId | null;
   readonly onSelectThread: (threadId: ThreadId) => void;
   readonly currentFiles: ReadonlyArray<SpecFileData>;
+  readonly artifacts?: ReadonlyArray<SpecArtifactDescriptor> | undefined;
   readonly onApplied?: (() => void) | undefined;
   readonly onClose: () => void;
 }) {
-  const gt = useGT();
   const activeThread =
     (selectedThreadId !== null ? threads.find((t) => t.id === selectedThreadId) : undefined) ??
     threads[0] ??
@@ -254,21 +276,17 @@ export function SakubanProposalsPanel({
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      <div className="flex shrink-0 items-start justify-between gap-2 border-b border-border/60 px-4 py-3">
-        <div className="flex min-w-0 flex-col gap-0.5">
-          <h2 className="truncate text-sm font-semibold text-foreground">
-            <T>Spec proposals</T>
-          </h2>
-          {section ? (
-            <div className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
-              <span className="truncate">{section.title}</span>
+      <SakubanPanelHeader
+        title={<T>Spec proposals</T>}
+        subtitle={
+          section ? (
+            <div dir="auto" className="truncate">
+              {section.title}
             </div>
-          ) : null}
-        </div>
-        <Button size="icon-xs" variant="ghost-muted" aria-label={gt`Close`} onClick={onClose}>
-          <XIcon />
-        </Button>
-      </div>
+          ) : null
+        }
+        onClose={onClose}
+      />
 
       <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-4 py-3">
         {threads.length > 1 ? (
@@ -289,6 +307,7 @@ export function SakubanProposalsPanel({
             key={`${environmentId}:${activeThread.id}`}
             thread={activeThread}
             currentFiles={currentFiles}
+            artifacts={artifacts}
             onApplied={onApplied ?? (() => {})}
           />
         ) : (
@@ -342,7 +361,6 @@ export function SakubanSpecChangePanel({
   readonly onRerunSection: (sectionRef: string, scope: RunScope) => void;
   readonly onClose: () => void;
 }) {
-  const gt = useGT();
   const m = useMessages();
   const model = useThreadModelLabel(thread);
   const diffQuery = useEnvironmentQuery(
@@ -362,17 +380,17 @@ export function SakubanSpecChangePanel({
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      <div className="flex shrink-0 items-start justify-between gap-2 border-b border-border/60 px-4 py-3">
-        <div className="flex min-w-0 flex-col gap-0.5">
-          <h2 className="truncate text-sm font-semibold text-foreground">
-            <T>Spec changes</T>
-          </h2>
-          <div className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
+      <SakubanPanelHeader
+        title={<T>Spec changes</T>}
+        subtitle={
+          <div className="flex flex-wrap items-center gap-1.5">
             <span className="truncate font-medium text-foreground">{model}</span>
             {sectionLabel ? (
               <>
                 <span aria-hidden="true">·</span>
-                <span className="truncate">{sectionLabel}</span>
+                <span dir="auto" className="truncate">
+                  {sectionLabel}
+                </span>
               </>
             ) : null}
             {scope ? (
@@ -385,24 +403,22 @@ export function SakubanSpecChangePanel({
               </Badge>
             ) : null}
           </div>
-        </div>
-        <Button size="icon-xs" variant="ghost-muted" aria-label={gt`Close`} onClick={onClose}>
-          <XIcon />
-        </Button>
-      </div>
+        }
+        onClose={onClose}
+      />
 
       <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-4 py-3">
         {diffQuery.error && !data ? (
-          <div className="flex flex-col items-start gap-2 rounded-lg border border-destructive/30 bg-destructive/5 p-3">
-            <p className="text-xs text-destructive-foreground">{diffQuery.error}</p>
-            <Button size="xs" variant="outline" onClick={() => diffQuery.refresh()}>
-              <T>Retry</T>
-            </Button>
-          </div>
+          <SakubanInlineAlert
+            variant="error"
+            message={diffQuery.error}
+            onRetry={() => diffQuery.refresh()}
+          />
         ) : diffQuery.isPending && !data ? (
-          <p className="text-xs text-muted-foreground">
+          <div role="status" className="flex items-center gap-1.5 text-xs text-muted-foreground">
+            <Spinner size="xs" tone="muted" role="presentation" aria-hidden="true" />
             <T>Loading spec changes…</T>
-          </p>
+          </div>
         ) : data && !data.baselineAvailable ? (
           <div className="rounded-lg border border-border/60 bg-muted/20 px-3 py-2 text-xs text-muted-foreground">
             <T>The spec snapshot from when this run started is no longer available.</T>
@@ -410,9 +426,11 @@ export function SakubanSpecChangePanel({
         ) : data ? (
           <>
             {data.targetMissing ? (
-              <div className="rounded-lg border border-warning/30 bg-warning/10 px-3 py-2 text-xs text-warning-foreground">
-                <T>The target section was removed or renamed since this run started.</T>
-              </div>
+              <SakubanInlineAlert
+                variant="warning"
+                role="note"
+                message={<T>The target section was removed or renamed since this run started.</T>}
+              />
             ) : null}
 
             {data.changes.length === 0 ? (
@@ -434,16 +452,20 @@ export function SakubanSpecChangePanel({
                         {canJump ? (
                           <button
                             type="button"
+                            dir="auto"
                             onClick={() => {
                               onClose();
                               onSelectSection(change.ref);
                             }}
-                            className="min-w-0 truncate text-left text-xs font-medium text-foreground outline-none hover:underline focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+                            className="min-w-0 truncate text-start text-xs font-medium text-foreground outline-none hover:underline focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
                           >
                             {change.title}
                           </button>
                         ) : (
-                          <span className="min-w-0 truncate text-xs font-medium text-foreground">
+                          <span
+                            dir="auto"
+                            className="min-w-0 truncate text-xs font-medium text-foreground"
+                          >
                             {change.title}
                           </span>
                         )}
@@ -471,7 +493,7 @@ export function SakubanSpecChangePanel({
 
       <div className="flex shrink-0 flex-wrap items-center gap-2 border-t border-border/60 px-4 py-3">
         <Button
-          size="sm"
+          size="xs"
           variant="outline"
           onClick={() => {
             onClose();
@@ -486,7 +508,7 @@ export function SakubanSpecChangePanel({
         !data.targetMissing &&
         originSectionRef !== null ? (
           <Button
-            size="sm"
+            size="xs"
             onClick={() => {
               onRerunSection(originSectionRef, scope ?? "slice");
             }}
@@ -496,5 +518,313 @@ export function SakubanSpecChangePanel({
         ) : null}
       </div>
     </div>
+  );
+}
+
+function ArtifactPreviewLayout({
+  title,
+  path,
+  dimensions,
+  actions,
+  onClose,
+  children,
+}: {
+  readonly title: string;
+  readonly path: string;
+  readonly dimensions?: string | null;
+  readonly actions: ReactNode;
+  readonly onClose: () => void;
+  readonly children: ReactNode;
+}) {
+  return (
+    <div className="flex min-h-0 flex-1 flex-col">
+      <SakubanPanelHeader
+        title={title}
+        subtitle={
+          <div className="flex min-w-0 items-center gap-1.5 text-2xs">
+            <span dir="ltr" className="truncate font-mono">
+              {path}
+            </span>
+            {dimensions ? <span className="shrink-0 tabular-nums">· {dimensions}</span> : null}
+          </div>
+        }
+        onClose={onClose}
+      />
+      <div className="flex shrink-0 flex-wrap items-center gap-1.5 border-b border-border/60 px-4 py-2">
+        {actions}
+      </div>
+      <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-4 py-3">{children}</div>
+    </div>
+  );
+}
+
+/** The items `summarizeExcalidrawScene` lists under one of its headings. */
+function summaryItems(summaryText: string, heading: "Nodes:" | "Connections:"): string[] {
+  const lines = summaryText.split("\n");
+  const start = lines.indexOf(heading);
+  if (start === -1) return [];
+  const items: string[] = [];
+  for (const line of lines.slice(start + 1)) {
+    if (!line.startsWith("- ")) break;
+    items.push(line.slice(2));
+  }
+  return items;
+}
+
+function DiagramSummaryList({
+  label,
+  items,
+}: {
+  readonly label: ReactNode;
+  readonly items: ReadonlyArray<string>;
+}) {
+  if (items.length === 0) return null;
+  return (
+    <div className="flex flex-col gap-1">
+      <h3 className="text-xs font-medium text-muted-foreground">{label}</h3>
+      <ul className="flex flex-col gap-0.5 text-xs text-foreground/80">
+        {items.map((item, index) => (
+          // oxlint-disable-next-line react/no-array-index-key -- two arrows can join the same nodes
+          <li key={index} dir="auto" className="wrap-anywhere">
+            {item}
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
+interface SakubanDiagramPreviewPanelProps {
+  readonly environmentId: EnvironmentId;
+  readonly workspaceRoot: string;
+  readonly specDir: string;
+  readonly artifact: SpecArtifactDescriptor;
+  readonly onEditInDiagrams: (path: string) => void;
+  readonly onClose: () => void;
+}
+
+export function SakubanDiagramPreviewPanel(props: SakubanDiagramPreviewPanelProps): ReactElement {
+  const { environmentId, workspaceRoot, specDir, artifact } = props;
+  // Another diagram starts over; a new version of the same one keeps its image until the next loads.
+  return (
+    <DiagramPreview
+      key={JSON.stringify([environmentId, workspaceRoot, specDir, artifact.path])}
+      {...props}
+    />
+  );
+}
+
+function DiagramPreview({
+  environmentId,
+  workspaceRoot,
+  specDir,
+  artifact,
+  onEditInDiagrams,
+  onClose,
+}: SakubanDiagramPreviewPanelProps) {
+  const gt = useGT();
+  const fileUrl = useFileUrl(environmentId);
+  const readable = fileUrl !== null;
+  const [url, setUrl] = useState<string | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [attempt, setAttempt] = useState(0);
+  const [expanded, setExpanded] = useState(false);
+
+  const mintUrl = useEffectEvent(async () =>
+    fileUrl ? fileUrl(workspaceRoot, [specDir, artifact.path].filter(Boolean).join("/")) : null,
+  );
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- mints an authenticated asset URL on the server when the file's bytes change or the user retries
+  useEffect(() => {
+    if (!readable) return;
+    let cancelled = false;
+    void mintUrl().then(
+      (next) => {
+        if (cancelled) return;
+        setLoadError(null);
+        setUrl(next);
+      },
+      (error: unknown) => {
+        if (!cancelled) setLoadError(error instanceof Error ? error.message : String(error));
+      },
+    );
+    return () => {
+      cancelled = true;
+    };
+    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- a new hash or attempt needs a new URL for the same path
+  }, [artifact.hash, attempt, readable]);
+
+  return (
+    <ArtifactPreviewLayout
+      title={artifact.name}
+      path={artifact.path}
+      dimensions={artifact.width && artifact.height ? `${artifact.width}×${artifact.height}` : null}
+      onClose={onClose}
+      actions={
+        <Button size="xs" onClick={() => onEditInDiagrams(artifact.path)}>
+          <T>Edit in Diagrams</T>
+        </Button>
+      }
+    >
+      {!readable ? (
+        <SakubanInlineAlert
+          variant="warning"
+          role="status"
+          message={<T>This connection cannot read files.</T>}
+        />
+      ) : loadError !== null ? (
+        <SakubanInlineAlert
+          variant="error"
+          message={<span className="wrap-anywhere">{loadError}</span>}
+          onRetry={() => setAttempt((count) => count + 1)}
+        />
+      ) : url === null ? (
+        <div className="flex items-center gap-2 text-xs text-muted-foreground">
+          <Spinner size="xs" tone="muted" />
+          <T>Loading diagram…</T>
+        </div>
+      ) : (
+        <button
+          type="button"
+          aria-label={gt`Expand diagram`}
+          onClick={() => setExpanded(true)}
+          className="block w-full shrink-0 cursor-zoom-in overflow-hidden rounded-lg border border-border/60 bg-white focus-visible:outline-2 focus-visible:outline-ring"
+        >
+          <img
+            src={url}
+            alt={artifact.name}
+            {...(artifact.width && artifact.height
+              ? { width: artifact.width, height: artifact.height }
+              : {})}
+            className="mx-auto h-auto max-w-full"
+            onError={() => setLoadError(gt`The diagram could not be loaded.`)}
+          />
+        </button>
+      )}
+      <DiagramSummaryList
+        label={<T context="labelled shapes in a diagram">Nodes</T>}
+        items={summaryItems(artifact.summaryText, "Nodes:")}
+      />
+      <DiagramSummaryList
+        label={<T context="arrows between shapes in a diagram">Connections</T>}
+        items={summaryItems(artifact.summaryText, "Connections:")}
+      />
+      {expanded && url !== null ? (
+        <ExpandedImageDialog
+          preview={{ images: [{ src: url, name: artifact.name }], index: 0 }}
+          onClose={() => setExpanded(false)}
+        />
+      ) : null}
+    </ArtifactPreviewLayout>
+  );
+}
+
+export function SakubanStatechartPreviewPanel({
+  environmentId,
+  projectId,
+  workspaceRoot,
+  specDir,
+  artifactPath,
+  onOpenInStatecharts,
+  onClose,
+}: {
+  readonly environmentId: EnvironmentId;
+  readonly projectId: ProjectId;
+  readonly workspaceRoot: string;
+  readonly specDir: string;
+  readonly artifactPath: string;
+  readonly onOpenInStatecharts: (path: string) => void;
+  readonly onClose: () => void;
+}): ReactElement {
+  const messages = useMessages();
+  const gt = useGT();
+  const editors =
+    useAtomValue(
+      environmentServerConfigsAtom,
+      (configs) => configs.get(environmentId)?.availableEditors,
+    ) ?? [];
+  const [preferredEditor] = usePreferredEditor(editors);
+  const openInEditor = useOpenInPreferredEditor(environmentId, editors, workspaceRoot);
+  const query = useEnvironmentQuery(
+    sakubanEnvironment.readStatechartQuery({
+      environmentId,
+      input: { projectId, path: artifactPath },
+    }),
+  );
+  const [expandedUrl, setExpandedUrl] = useState<string | null>(null);
+
+  const name = statechartNameFromPath(artifactPath);
+  const parsed = query.data ? parseStatechartConfig(query.data.content, name) : null;
+
+  const handleOpenInEditor = async () => {
+    const result = await openInEditor(
+      joinHostPath(joinHostPath(workspaceRoot, specDir), artifactPath),
+      { exactPath: true },
+    );
+    if (result._tag === "Failure") {
+      toastManager.add({
+        type: "error",
+        title: gt`Could not open editor`,
+        description: atomCommandFailureMessage(result, messages),
+      });
+    }
+  };
+
+  return (
+    <ArtifactPreviewLayout
+      title={name}
+      path={artifactPath}
+      onClose={onClose}
+      actions={
+        <>
+          <Button size="xs" onClick={() => onOpenInStatecharts(artifactPath)}>
+            <T>Open in Statecharts</T>
+          </Button>
+          <Button size="xs" variant="outline" onClick={() => void handleOpenInEditor()}>
+            {openInEditorMenuLabel(preferredEditor, messages)}
+          </Button>
+        </>
+      }
+    >
+      {parsed === null ? (
+        query.error !== null ? (
+          <SakubanInlineAlert
+            variant="error"
+            message={<span className="wrap-anywhere">{query.error}</span>}
+            onRetry={query.refresh}
+          />
+        ) : (
+          <div className="flex items-center gap-2 text-xs text-muted-foreground">
+            <Spinner size="xs" tone="muted" />
+            <T>Loading statechart…</T>
+          </div>
+        )
+      ) : parsed.ok ? (
+        <Suspense
+          fallback={
+            <div className="flex items-center gap-2 text-xs text-muted-foreground">
+              <Spinner size="xs" tone="muted" />
+              <T>Loading statechart…</T>
+            </div>
+          }
+        >
+          <MermaidDiagram source={statechartToMermaid(parsed.config)} onExpand={setExpandedUrl} />
+        </Suspense>
+      ) : (
+        <SakubanInlineAlert
+          variant="error"
+          message={
+            <T>
+              This statechart is not valid: <Var>{parsed.error}</Var>
+            </T>
+          }
+        />
+      )}
+      {expandedUrl !== null ? (
+        <ExpandedImageDialog
+          preview={{ images: [{ src: expandedUrl, name }], index: 0 }}
+          onClose={() => setExpandedUrl(null)}
+        />
+      ) : null}
+    </ArtifactPreviewLayout>
   );
 }

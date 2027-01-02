@@ -1,6 +1,7 @@
 import { useAtomValue } from "@effect/atom-react";
 import { declinedProposalId, splitProposals } from "@t3tools/client-runtime/sakuban";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
+import { revisionedQuery } from "@t3tools/client-runtime/state/revisionedQuery";
 import {
   atomCommandFailureMessage,
   isAtomCommandInterrupted,
@@ -8,6 +9,7 @@ import {
 import { TrimmedNonEmptyString } from "@t3tools/contracts/baseSchemas";
 import {
   deleteSection,
+  hashText,
   insertSource,
   merge,
   parseChapter,
@@ -18,6 +20,7 @@ import {
   type MergeConflict,
   type Proposal,
   type ProposalKind,
+  type SpecArtifactDescriptor,
   type SpecFileData,
 } from "@t3tools/shared/sakuban";
 import { structuredPatch } from "diff";
@@ -32,6 +35,7 @@ import { cn } from "~/lib/utils";
 import { useEnvironmentQuery } from "~/state/query";
 import { sakubanEnvironment, threadSpecProposalsAtom } from "~/state/sakuban";
 import { useAtomCommand } from "~/state/use-atom-command";
+import { SakubanInlineAlert } from "./SakubanAuxPanel";
 import { useDeclinedProposals } from "./sakubanProposals";
 
 const KIND_LABELS = {
@@ -42,8 +46,19 @@ const KIND_LABELS = {
   "remove-chapter": msg("Chapter removed"),
 } satisfies Record<ProposalKind, unknown>;
 
+const STATECHART_KIND_LABELS = {
+  ...KIND_LABELS,
+  change: msg("Statechart changed"),
+  "new-chapter": msg("New statechart"),
+  "remove-chapter": msg("Statechart removed"),
+} satisfies Record<ProposalKind, unknown>;
+
+const isStatechart = (path: string) => path.endsWith(".machine.json");
+
 const NO_FILES = [] as const;
 const CONTEXT_LINES = 2;
+const MAX_DIFF_PREVIEW_CHARS = 100_000;
+const MAX_DIFF_PREVIEW_LINES = 1_500;
 
 interface DiffRow {
   readonly id: string;
@@ -53,14 +68,29 @@ interface DiffRow {
 
 const terminated = (text: string) => (text === "" || text.endsWith("\n") ? text : `${text}\n`);
 
-function diffRows(before: string, after: string): DiffRow[] {
+function countLines(text: string): number {
+  let count = 0;
+  for (let i = 0; i < text.length; i++) {
+    if (text.charCodeAt(i) === 10) count += 1;
+  }
+  return count;
+}
+
+function diffRows(before: string, after: string): DiffRow[] | null {
   const oldText = terminated(before);
-  const { hunks } = structuredPatch("", "", oldText, terminated(after), "", "", {
+  const newText = terminated(after);
+  if (oldText.length + newText.length > MAX_DIFF_PREVIEW_CHARS) return null;
+  const oldLineCount = countLines(oldText);
+  const newLineCount = countLines(newText);
+  if (oldLineCount > MAX_DIFF_PREVIEW_LINES || newLineCount > MAX_DIFF_PREVIEW_LINES) return null;
+  const patch = structuredPatch("", "", oldText, newText, "", "", {
     context: CONTEXT_LINES,
+    maxEditLength: MAX_DIFF_PREVIEW_LINES,
   });
+  if (!patch) return null;
   const rows: DiffRow[] = [];
   let shownTo = 0;
-  for (const hunk of hunks) {
+  for (const hunk of patch.hunks) {
     if (hunk.oldStart > shownTo + 1) {
       rows.push({ id: `gap-${hunk.oldStart}`, kind: "gap", line: "" });
     }
@@ -70,7 +100,6 @@ function diffRows(before: string, after: string): DiffRow[] {
     });
     shownTo = Math.max(shownTo, hunk.oldStart + hunk.oldLines - 1);
   }
-  const oldLineCount = oldText.split("\n").length - 1;
   if (rows.length > 0 && shownTo < oldLineCount) {
     rows.push({ id: "gap-end", kind: "gap", line: "" });
   }
@@ -84,9 +113,17 @@ export function DiffPreview({
   readonly before: string;
   readonly after: string;
 }) {
+  const rows = diffRows(before, after);
+  if (rows === null) {
+    return (
+      <div className="rounded-md bg-muted/30 px-2.5 py-2 text-xs text-muted-foreground">
+        <T>Diff preview omitted for large file</T>
+      </div>
+    );
+  }
   return (
     <div className="max-h-64 overflow-y-auto rounded-md bg-muted/30 py-1 font-mono text-2xs leading-relaxed">
-      {diffRows(before, after).map((row) =>
+      {rows.map((row) =>
         row.kind === "gap" ? (
           <div key={row.id} aria-hidden className="px-2 text-muted-foreground/60 select-none">
             ⋯
@@ -179,7 +216,22 @@ function ConflictChoices({
   );
 }
 
-/** The chapter's content with the proposal applied, or null when its section is gone. */
+function mergedText(
+  { base, current, proposed }: Proposal,
+  choices: ReadonlyArray<MergeChoice> | undefined,
+): string {
+  const merged = merge(base, current, proposed);
+  return merged.clean
+    ? merged.text
+    : resolveMerge(
+        base,
+        current,
+        proposed,
+        choices ?? merged.conflicts.map(() => "theirs" as const),
+      );
+}
+
+/** The file's content with the proposal applied, or null when its section is gone. */
 function applyProposal(
   proposal: Proposal,
   existing: SpecFileData | null,
@@ -187,6 +239,7 @@ function applyProposal(
 ): string | null {
   if (proposal.kind === "new-chapter") return proposal.proposed;
   if (existing === null) return null;
+  if (isStatechart(proposal.path)) return mergedText(proposal, choices);
   const chapter = parseChapter({ path: existing.path, content: existing.content });
   if (proposal.kind === "add") {
     if (proposal.insert === null) return null;
@@ -197,16 +250,7 @@ function applyProposal(
     proposal.sectionId === null ? null : sectionInChapter(chapter, proposal.sectionId);
   if (!section) return null;
   if (proposal.kind === "remove") return deleteSection(chapter, section);
-  const merged = merge(proposal.base, proposal.current, proposal.proposed);
-  const text = merged.clean
-    ? merged.text
-    : resolveMerge(
-        proposal.base,
-        proposal.current,
-        proposal.proposed,
-        choices ?? merged.conflicts.map(() => "theirs" as const),
-      );
-  return replaceSectionSource(chapter, section, text);
+  return replaceSectionSource(chapter, section, mergedText(proposal, choices));
 }
 
 function ProposalItem({
@@ -232,19 +276,26 @@ function ProposalItem({
   const merged =
     proposal.kind === "change" ? merge(proposal.base, proposal.current, proposal.proposed) : null;
   const conflicts = merged !== null && !merged.clean ? merged.conflicts : null;
+  const titleIsPath = proposal.title === proposal.path;
   const removes = proposal.kind === "remove" || proposal.kind === "remove-chapter";
 
   return (
     <li className="flex flex-col gap-2 py-3 first:pt-0">
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1.5">
         <Badge size="sm" variant="secondary">
-          {m(KIND_LABELS[proposal.kind])}
+          {m((isStatechart(proposal.path) ? STATECHART_KIND_LABELS : KIND_LABELS)[proposal.kind])}
         </Badge>
-        <span dir="auto" className="min-w-0 truncate text-xs font-medium text-foreground">
+        <span
+          dir={titleIsPath ? "ltr" : "auto"}
+          className={cn(
+            "min-w-0 truncate text-xs font-medium text-foreground",
+            titleIsPath && "font-mono",
+          )}
+        >
           {proposal.title}
         </span>
-        {proposal.title === proposal.path ? null : (
-          <span className="min-w-0 truncate font-mono text-2xs text-muted-foreground">
+        {titleIsPath ? null : (
+          <span dir="ltr" className="min-w-0 truncate font-mono text-2xs text-muted-foreground">
             {proposal.path}
           </span>
         )}
@@ -291,22 +342,40 @@ function ProposalItem({
 export function SakubanProposalReview({
   thread,
   currentFiles,
+  artifacts,
   onApplied,
 }: {
   readonly thread: EnvironmentThreadShell;
   readonly currentFiles: ReadonlyArray<SpecFileData>;
+  /** When given, a statechart edited since the proposals were read makes them read again. */
+  readonly artifacts?: ReadonlyArray<SpecArtifactDescriptor> | undefined;
   readonly onApplied: () => void;
 }) {
   const gt = useGT();
   const hasCheckout = thread.worktreePath !== null || thread.branch !== null;
-  const query = useEnvironmentQuery(hasCheckout ? threadSpecProposalsAtom(thread) : null);
+  const statechartRevision =
+    artifacts &&
+    JSON.stringify(
+      artifacts.filter(({ path }) => isStatechart(path)).map(({ path, hash }) => [path, hash]),
+    );
+  const query = useEnvironmentQuery(
+    hasCheckout ? revisionedQuery(threadSpecProposalsAtom(thread), statechartRevision) : null,
+  );
   const writeChapter = useAtomCommand(sakubanEnvironment.writeChapter);
   const deleteChapter = useAtomCommand(sakubanEnvironment.deleteChapter);
+  const writeStatechart = useAtomCommand(sakubanEnvironment.writeStatechart);
+  const deleteArtifact = useAtomCommand(sakubanEnvironment.deleteArtifact);
   const canWrite = useAtomValue(
     sakubanEnvironment.writeChapter.permissionAtom(thread.environmentId),
   );
   const canDelete = useAtomValue(
     sakubanEnvironment.deleteChapter.permissionAtom(thread.environmentId),
+  );
+  const canWriteStatechart = useAtomValue(
+    sakubanEnvironment.writeStatechart.permissionAtom(thread.environmentId),
+  );
+  const canDeleteArtifact = useAtomValue(
+    sakubanEnvironment.deleteArtifact.permissionAtom(thread.environmentId),
   );
   const { declined, decline, restore } = useDeclinedProposals();
   const [choicesById, setChoicesById] = useState<ReadonlyMap<string, ReadonlyArray<MergeChoice>>>(
@@ -315,7 +384,9 @@ export function SakubanProposalReview({
   const [applyingId, setApplyingId] = useState<string | null>(null);
 
   if (query.data === null && query.error !== null) {
-    return <p className="text-xs text-destructive-foreground">{query.error}</p>;
+    return (
+      <SakubanInlineAlert variant="error" message={query.error} onRetry={() => query.refresh()} />
+    );
   }
   if (query.data === null && query.isPending) {
     return (
@@ -325,27 +396,47 @@ export function SakubanProposalReview({
     );
   }
 
-  const split = splitProposals(query.data?.files ?? NO_FILES, currentFiles, thread.id, declined);
+  const proposedFiles = query.data?.files ?? NO_FILES;
+  // The workspace lists statecharts without their text, so the proposals bring it. Hashing that
+  // text, not the newest listing, makes a save over an edit nobody reviewed here a conflict.
+  const files = [
+    ...currentFiles,
+    ...proposedFiles.flatMap(({ path, currentContent: content }): SpecFileData[] =>
+      isStatechart(path) && content !== null
+        ? [{ path, content, hash: hashText(content), mtimeMs: 0 }]
+        : [],
+    ),
+  ];
+  const split = splitProposals(proposedFiles, files, thread.id, declined);
+
+  const canAccept = (proposal: Proposal) => {
+    const statechart = isStatechart(proposal.path);
+    if (proposal.kind === "remove-chapter") return statechart ? canDeleteArtifact : canDelete;
+    return statechart ? canWriteStatechart : canWrite;
+  };
 
   const accept = async (proposal: Proposal, id: string) => {
-    const existing = currentFiles.find((file) => file.path === proposal.path) ?? null;
+    if (!canAccept(proposal)) return;
+    const statechart = isStatechart(proposal.path);
+    const existing = files.find((file) => file.path === proposal.path) ?? null;
     const target = { projectId: thread.projectId, path: TrimmedNonEmptyString.make(proposal.path) };
     const baseHash = existing === null ? null : TrimmedNonEmptyString.make(existing.hash);
     let request;
     if (proposal.kind === "remove-chapter") {
-      if (!canDelete || baseHash === null) return;
-      request = deleteChapter({
+      if (baseHash === null) return;
+      const command = {
         environmentId: thread.environmentId,
         input: { ...target, baseHash },
-      });
+      };
+      request = statechart ? deleteArtifact(command) : deleteChapter(command);
     } else {
-      if (!canWrite) return;
       const content = applyProposal(proposal, existing, choicesById.get(id));
       if (content === null) return;
-      request = writeChapter({
+      const command = {
         environmentId: thread.environmentId,
         input: { ...target, content, baseHash },
-      });
+      };
+      request = statechart ? writeStatechart(command) : writeChapter(command);
     }
     setApplyingId(id);
     const result = await request;
@@ -371,6 +462,7 @@ export function SakubanProposalReview({
     }
     // A conflict reloads too, so the next review is against what is on disk.
     onApplied();
+    if (statechart) query.refresh();
   };
 
   return (
@@ -383,14 +475,13 @@ export function SakubanProposalReview({
         <ul className="flex flex-col divide-y divide-border">
           {split.pending.map((proposal) => {
             const id = declinedProposalId(thread.id, proposal);
-            const acceptDisabled = proposal.kind === "remove-chapter" ? !canDelete : !canWrite;
             return (
               <ProposalItem
                 key={id}
                 proposal={proposal}
                 choices={choicesById.get(id)}
                 disabled={applyingId !== null}
-                acceptDisabled={acceptDisabled}
+                acceptDisabled={!canAccept(proposal)}
                 applying={applyingId === id}
                 onChoose={(choices) =>
                   setChoicesById((current) => new Map(current).set(id, choices))

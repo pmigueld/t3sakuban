@@ -17,6 +17,14 @@ export interface SakubanCheckoutPickerProps {
   readonly onSelectCheckout: (environmentId: EnvironmentId, projectId: ProjectId) => void;
 }
 
+function CheckoutLabel({ choice }: { choice: ProjectCheckoutChoice }) {
+  return (
+    <>
+      <bdi>{choice.environmentLabel}</bdi> · <bdi>{choice.project.title}</bdi>
+    </>
+  );
+}
+
 export function SakubanCheckoutPicker({
   candidates,
   activeEnvironmentId,
@@ -31,10 +39,9 @@ export function SakubanCheckoutPicker({
       ? `${activeEnvironmentId}::${activeProjectId}`
       : "";
 
-  const activeLabel =
-    candidates.find(
-      (c) => c.project.environmentId === activeEnvironmentId && c.project.id === activeProjectId,
-    )?.label ?? gt`Select checkout`;
+  const activeChoice = candidates.find(
+    (c) => c.project.environmentId === activeEnvironmentId && c.project.id === activeProjectId,
+  );
 
   const handleValueChange = (value: string | null) => {
     if (!value) return;
@@ -47,14 +54,16 @@ export function SakubanCheckoutPicker({
     <div className="w-56">
       <Select value={activeValue} onValueChange={handleValueChange}>
         <SelectTrigger size="compact">
-          <SelectValue>{activeLabel}</SelectValue>
+          <SelectValue>
+            {activeChoice ? <CheckoutLabel choice={activeChoice} /> : gt`Select checkout`}
+          </SelectValue>
         </SelectTrigger>
         <SelectPopup>
           {candidates.map((choice) => {
             const value = `${choice.project.environmentId}::${choice.project.id}`;
             return (
               <SelectItem key={value} value={value}>
-                {choice.label}
+                <CheckoutLabel choice={choice} />
               </SelectItem>
             );
           })}

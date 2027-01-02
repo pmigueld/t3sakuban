@@ -40,6 +40,7 @@ export const layer = McpToolAccess.toLayer(SakubanToolkit, {
             status: section.status,
           })),
         })),
+        artifacts: snapshot.artifacts?.map(({ kind, path, name }) => ({ kind, path, name })),
       };
     }),
   ),

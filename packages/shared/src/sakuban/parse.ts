@@ -318,3 +318,11 @@ export function parseChapter(file: { path: string; content: string; hash?: strin
     bomLength,
   };
 }
+
+export function artifactTitle(stem: string): string {
+  return stem
+    .split(/[/_.\s-]+/)
+    .filter(Boolean)
+    .map((word) => word.charAt(0).toUpperCase() + word.slice(1))
+    .join(" ");
+}

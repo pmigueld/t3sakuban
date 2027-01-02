@@ -23,6 +23,7 @@ export function FileExplorerPane({
   defaultWidthFraction,
   minWidth = MIN_WIDTH,
   resizeLabel,
+  ariaLabel,
 }: {
   resizable: boolean;
   children: ReactNode;
@@ -32,6 +33,7 @@ export function FileExplorerPane({
   defaultWidthFraction?: number;
   minWidth?: number;
   resizeLabel?: string;
+  ariaLabel?: string;
 }) {
   const gt = useGT();
   const [maxWidth, setMaxWidth] = useState(MAX_WIDTH);
@@ -65,7 +67,7 @@ export function FileExplorerPane({
         measure();
         return observeResize(row, measure);
       }}
-      aria-label={gt`File explorer`}
+      aria-label={ariaLabel ?? gt`File explorer`}
       className={cn(
         "relative flex min-h-0 min-w-0 shrink-0 bg-background",
         resizable

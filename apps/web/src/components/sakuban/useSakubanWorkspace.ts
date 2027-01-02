@@ -34,6 +34,7 @@ import {
   shiftSectionLevel,
   type Placement,
   type SectionStatus,
+  type SpecArtifactDescriptor,
   type SpecFileData,
   type SpecWorkspace,
 } from "@t3tools/shared/sakuban";
@@ -52,6 +53,7 @@ export interface UseSakubanWorkspaceInput {
 
 export interface SakubanWorkspaceController {
   readonly workspace: SpecWorkspace | null;
+  readonly artifacts: ReadonlyArray<SpecArtifactDescriptor>;
   readonly files: ReadonlyArray<SpecFileData>;
   readonly specDir: string | null;
   readonly hasGit: boolean;
@@ -164,9 +166,10 @@ export function useSakubanWorkspace(input: UseSakubanWorkspaceInput): SakubanWor
       : new Map<string, SpecFileData | null>();
   const undoStack = undoState.scopeKey === scopeKey ? undoState.stack : EMPTY_UNDO_STACK;
 
+  const artifacts: ReadonlyArray<SpecArtifactDescriptor> = query.data?.artifacts ?? [];
   const baseFiles: ReadonlyArray<SpecFileData> = query.data?.files ?? [];
   const files = mergeOverlayFiles(baseFiles, activeOverlay);
-  const workspace = query.data !== null ? buildWorkspace(files) : null;
+  const workspace = query.data !== null ? buildWorkspace(files, undefined, artifacts) : null;
 
   const showFailure = async (title: string, result: AtomCommandResult<unknown, unknown>) => {
     if (result._tag !== "Failure" || isAtomCommandInterrupted(result)) return;
@@ -687,6 +690,7 @@ export function useSakubanWorkspace(input: UseSakubanWorkspaceInput): SakubanWor
   return {
     workspace,
     files,
+    artifacts,
     specDir: query.data?.specDir ?? null,
     hasGit,
     dirtySpecFiles,

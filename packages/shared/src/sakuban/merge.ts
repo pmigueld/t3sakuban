@@ -36,7 +36,11 @@ interface DiffPart {
   removed?: boolean;
 }
 
-function diffArrays(oldArr: readonly string[], newArr: readonly string[]): DiffPart[] {
+/** Largest line-by-line table worth allocating: about 1,580 changed lines on each side. */
+const MAX_DIFF_CELLS = 2_500_000;
+
+/** Null when the changed parts are too large to compare line by line. */
+function diffArrays(oldArr: readonly string[], newArr: readonly string[]): DiffPart[] | null {
   const n = oldArr.length;
   const m = newArr.length;
   let prefix = 0;
@@ -56,6 +60,7 @@ function diffArrays(oldArr: readonly string[], newArr: readonly string[]): DiffP
   const b = newArr.slice(prefix, m - suffix);
   const la = a.length;
   const lb = b.length;
+  if (la * lb > MAX_DIFF_CELLS) return null;
 
   if (la === 0 && lb > 0) {
     parts.push({ value: b, added: true });
@@ -132,12 +137,14 @@ const insertion = (region: Region): boolean => region.baseStart === region.baseE
 const sameLines = (a: readonly string[], b: readonly string[]): boolean =>
   a.length === b.length && a.every((line, index) => line === b[index]);
 
-function changes(base: readonly string[], side: readonly string[]): Region[] {
+function changes(base: readonly string[], side: readonly string[]): Region[] | null {
+  const parts = diffArrays(base, side);
+  if (parts === null) return null;
   const found: Region[] = [];
   let atBase = 0;
   let atSide = 0;
   let open: Region | null = null;
-  for (const part of diffArrays(base, side)) {
+  for (const part of parts) {
     if (part.removed || part.added) {
       open ??= { baseStart: atBase, baseEnd: atBase, sideStart: atSide, sideEnd: atSide };
       if (part.removed) atBase += part.value.length;
@@ -214,6 +221,12 @@ function groupsOf(mine: readonly Region[], theirs: readonly Region[]): Group[] {
   return groups;
 }
 
+function appendRange<T>(target: T[], source: readonly T[], start = 0, end = source.length): void {
+  for (let i = start; i < end; i++) {
+    target.push(source[i]!);
+  }
+}
+
 function sideLines(
   base: readonly string[],
   side: readonly string[],
@@ -226,13 +239,13 @@ function sideLines(
   for (const region of regions) {
     if (region.baseStart > at) {
       const upto = Math.min(region.baseStart, end);
-      out.push(...base.slice(at, upto));
+      appendRange(out, base, at, upto);
       at = upto;
     }
-    out.push(...side.slice(region.sideStart, region.sideEnd));
+    appendRange(out, side, region.sideStart, region.sideEnd);
     if (region.baseEnd > at) at = Math.min(region.baseEnd, end);
   }
-  if (at < end) out.push(...base.slice(at, end));
+  if (at < end) appendRange(out, base, at, end);
   return out;
 }
 
@@ -248,10 +261,27 @@ function plan(
   if (theirsText === baseText) return { pieces: [{ kind: "mine", lines: mine }], conflicts: [] };
   if (mineText === theirsText) return { pieces: [{ kind: "mine", lines: mine }], conflicts: [] };
 
+  const mineChanges = changes(base, mine);
+  const theirChanges = mineChanges && changes(base, theirs);
+  if (!mineChanges || !theirChanges) {
+    return {
+      pieces: [{ kind: "conflict", base, mine, theirs }],
+      conflicts: [
+        {
+          base: baseText,
+          mine: mineText,
+          theirs: theirsText,
+          mineDeleted: mine.length === 0,
+          theirsDeleted: theirs.length === 0,
+        },
+      ],
+    };
+  }
+
   const pieces: Piece[] = [];
   const conflicts: MergeConflict[] = [];
   let at = 0;
-  for (const group of groupsOf(changes(base, mine), changes(base, theirs))) {
+  for (const group of groupsOf(mineChanges, theirChanges)) {
     if (group.start > at) pieces.push({ kind: "stable", lines: base.slice(at, group.start) });
     const mineSide = sideLines(base, mine, group.mine, group.start, group.end);
     const theirSide = sideLines(base, theirs, group.theirs, group.start, group.end);
@@ -288,7 +318,7 @@ export function merge(base: string, mine: string, theirs: string): MergeResult {
   if (conflicts.length > 0) return { clean: false, conflicts };
   const lines: string[] = [];
   for (const piece of pieces) {
-    if (piece.kind !== "conflict") lines.push(...piece.lines);
+    if (piece.kind !== "conflict") appendRange(lines, piece.lines);
   }
   return { clean: true, text: lines.join("\n") };
 }
@@ -304,14 +334,17 @@ export function resolveMerge(
   let next = 0;
   for (const piece of pieces) {
     if (piece.kind !== "conflict") {
-      lines.push(...piece.lines);
+      appendRange(lines, piece.lines);
       continue;
     }
     const choice = choices[next++];
     if (choice === undefined) throw new RangeError("Every overlapping part needs a choice.");
-    if (choice === "mine") lines.push(...piece.mine);
-    else if (choice === "theirs") lines.push(...piece.theirs);
-    else lines.push(...piece.mine, ...piece.theirs);
+    if (choice === "mine") appendRange(lines, piece.mine);
+    else if (choice === "theirs") appendRange(lines, piece.theirs);
+    else {
+      appendRange(lines, piece.mine);
+      appendRange(lines, piece.theirs);
+    }
   }
   if (next !== choices.length)
     throw new RangeError("There are more choices than overlapping parts.");

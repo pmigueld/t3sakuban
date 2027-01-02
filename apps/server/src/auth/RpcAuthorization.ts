@@ -162,6 +162,7 @@ export const RPC_REQUIRED_SCOPES = {
   [WS_METHODS.sakubanGetThreadSpecDiff]: AuthOrchestrationReadScope,
   [WS_METHODS.sakubanGetThreadTelemetry]: AuthOrchestrationReadScope,
   [WS_METHODS.sakubanGetSectionHistory]: AuthOrchestrationReadScope,
+  [WS_METHODS.sakubanReadStatechart]: AuthOrchestrationReadScope,
   [WS_METHODS.secretsAnswerRequest]: AuthOrchestrationOperateScope,
   [WS_METHODS.secretsStorePasted]: AuthOrchestrationOperateScope,
   [WS_METHODS.agentFeedbackAnswerRequest]: AuthOrchestrationOperateScope,

@@ -15,6 +15,7 @@ import { useEffect, useRef, useState } from "react";
 import FileBrowserPanel from "~/components/files/FileBrowserPanel";
 import { FileExplorerPane } from "~/components/files/FileExplorerPane";
 import { joinHostPath } from "~/components/files/filePath";
+import { CollapsibleSectionHeader } from "~/components/ui/collapsible-section-header";
 import { cn } from "~/lib/utils";
 import { SectionStatusDot } from "./SakubanSectionMeta";
 
@@ -157,6 +158,7 @@ export function SakubanSpecBrowser({
       storageKey="t3code.sakubanSpecBrowserWidth"
       defaultWidth={248}
       minWidth={188}
+      ariaLabel={gt`Spec browser`}
       resizeLabel={gt`Resize spec browser`}
     >
       <div
@@ -201,28 +203,23 @@ export function SakubanSpecBrowser({
             outlineOpen ? "flex min-h-40 flex-2 flex-col overflow-hidden" : "shrink-0",
           )}
         >
-          <div className="flex h-8 shrink-0 items-center justify-between gap-2 bg-background px-2 text-2xs">
-            <button
-              type="button"
-              onClick={() => setOutlineOpen((prev) => !prev)}
-              aria-expanded={outlineOpen}
-              className="flex min-w-0 items-center gap-1 rounded px-1 py-0.5 font-semibold uppercase tracking-wide text-muted-foreground transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
-            >
-              {outlineOpen ? (
-                <ChevronDownIcon className="size-3.5 shrink-0" />
-              ) : (
-                <ChevronRightIcon className="size-3.5 shrink-0" />
-              )}
-              <span>
-                <T>Outline</T>
-              </span>
-            </button>
-            {activeChapter ? (
-              <span className="min-w-0 truncate font-mono text-2xs text-muted-foreground">
-                {activeChapter.path}
-              </span>
-            ) : null}
-          </div>
+          <CollapsibleSectionHeader
+            variant="panel"
+            expanded={outlineOpen}
+            onClick={() => setOutlineOpen((prev) => !prev)}
+            accessory={
+              activeChapter ? (
+                <span
+                  dir="ltr"
+                  className="min-w-0 truncate font-mono text-2xs text-muted-foreground"
+                >
+                  {activeChapter.path}
+                </span>
+              ) : undefined
+            }
+          >
+            <T>Outline</T>
+          </CollapsibleSectionHeader>
 
           {outlineOpen ? (
             <div className="min-h-0 flex-1 overflow-y-auto px-1.5 py-1.5">
@@ -276,7 +273,9 @@ export function SakubanSpecBrowser({
                                 : "text-foreground/85 hover:bg-accent/50 hover:text-foreground",
                             )}
                           >
-                            <span className="min-w-0 flex-1 truncate">{section.title}</span>
+                            <span dir="auto" className="min-w-0 flex-1 truncate">
+                              {section.title}
+                            </span>
                             {showRunCounts !== false && activeCount > 0 ? (
                               <span
                                 className={cn(

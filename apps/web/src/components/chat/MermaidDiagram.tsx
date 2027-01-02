@@ -4,6 +4,7 @@ import { T, useGT, Var } from "gt-react";
 import { use, useState } from "react";
 
 import { serializeCodeBlockToMarkdown } from "@t3tools/shared/markdownClipboard";
+import { useStableCallback } from "../../hooks/useStableCallback";
 import { Button } from "../ui/button";
 
 type Pele = typeof import("pele/lazy");
@@ -220,12 +221,23 @@ function diagramImageUrl(svg: SVGSVGElement): string {
   return expandedImageUrl;
 }
 
+export interface MermaidSvgApi {
+  readonly svg: SVGSVGElement;
+  readonly expand: () => void;
+}
+
 export function MermaidDiagram({
   source,
   onExpand,
+  interactive = false,
+  onSvgMount,
 }: {
   source: string;
   onExpand: (imageUrl: string) => void;
+  /** Drops the expand button around the diagram so its contents can hold their own controls. */
+  readonly interactive?: boolean | undefined;
+  /** Called with every newly drawn SVG, including redraws on resize, and with null on teardown. */
+  readonly onSvgMount?: ((api: MermaidSvgApi | null) => void) | undefined;
 }) {
   const gt = useGT();
   const [, setAttempt] = useState(0);
@@ -235,6 +247,11 @@ export function MermaidDiagram({
   const type = core.status === "loaded" ? detectDiagramType(core.pele, trimmedSource) : null;
   const load = core.status === "loaded" && type ? use(loadDiagramType(core.pele, type)) : core;
   const math = trimmedSource.includes("$$") ? use(loadMath()) : null;
+
+  // Stable, unlike an effect event, so a new callback does not remount the diagram.
+  const notifySvgMount = useStableCallback((svg: SVGSVGElement | null) => {
+    onSvgMount?.(svg ? { svg, expand: () => onExpand(diagramImageUrl(svg)) } : null);
+  });
 
   // Re-created, and so remounted, whenever the renderer, math support or source changes.
   const mountDiagram = (container: HTMLSpanElement) => {
@@ -246,13 +263,19 @@ export function MermaidDiagram({
       // Keep the author's direction; a wide diagram scales down to fit instead of turning vertical.
       autoDirection: false,
       ...(math ? { math, sanitize: sanitizeMathDiagramSvg } : { sanitize: sanitizeDiagramSvg }),
-      onRender: () => setRenderError(null),
+      onRender: () => {
+        setRenderError(null);
+        notifySvgMount(container.querySelector("svg"));
+      },
       onError: (error) =>
         setRenderError(
           error instanceof Error ? error.message : gt`The diagram could not be rendered.`,
         ),
     });
-    return () => mounted.destroy();
+    return () => {
+      notifySvgMount(null);
+      mounted.destroy();
+    };
   };
 
   if (load.status === "failed") {
@@ -276,18 +299,24 @@ export function MermaidDiagram({
       data-markdown-copy={serializeCodeBlockToMarkdown(source, "mermaid")}
     >
       {renderError ? <DiagramError message={renderError} source={source} /> : null}
-      <button
-        type="button"
-        aria-label={gt`Expand diagram`}
-        hidden={renderError !== null}
-        className="block w-full cursor-zoom-in rounded-md focus-visible:outline-2 focus-visible:outline-ring"
-        onClick={(event) => {
-          const svg = event.currentTarget.querySelector("svg");
-          if (svg) onExpand(diagramImageUrl(svg));
-        }}
-      >
-        <span ref={mountDiagram} className="flex w-full justify-center" />
-      </button>
+      {interactive ? (
+        <div hidden={renderError !== null} className="block w-full rounded-md">
+          <span ref={mountDiagram} className="flex w-full justify-center" />
+        </div>
+      ) : (
+        <button
+          type="button"
+          aria-label={gt`Expand diagram`}
+          hidden={renderError !== null}
+          className="block w-full cursor-zoom-in rounded-md focus-visible:outline-2 focus-visible:outline-ring"
+          onClick={(event) => {
+            const svg = event.currentTarget.querySelector("svg");
+            if (svg) onExpand(diagramImageUrl(svg));
+          }}
+        >
+          <span ref={mountDiagram} className="flex w-full justify-center" />
+        </button>
+      )}
     </div>
   );
 }

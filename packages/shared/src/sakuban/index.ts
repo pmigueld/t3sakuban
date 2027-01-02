@@ -7,3 +7,5 @@ export * from "./context.ts";
 export * from "./merge.ts";
 export * from "./proposals.ts";
 export * from "./columns.ts";
+export * from "./diagram.ts";
+export * from "./statechart.ts";

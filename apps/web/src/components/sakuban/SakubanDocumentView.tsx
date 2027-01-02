@@ -1,7 +1,8 @@
-import { getSection, type SpecWorkspace } from "@t3tools/shared/sakuban";
+import { getSection, type SpecArtifactKind, type SpecWorkspace } from "@t3tools/shared/sakuban";
 import { useEffect, useRef } from "react";
 
 import { cn } from "~/lib/utils";
+import { textDirection } from "~/textDirection";
 import { focusIfNothingFocused, isControlActivation, isOwnClick } from "./sakubanKeys";
 import { SakubanInlineMarkdown, SakubanMarkdown } from "./SakubanMarkdown";
 import { SakubanSectionEditor } from "./SakubanSectionEditor";
@@ -18,6 +19,9 @@ export interface SakubanDocumentViewProps {
   readonly canWrite?: boolean;
   readonly revealKey: string;
   readonly onSelectSection: (ref: string) => void;
+  readonly onOpenArtifact?:
+    | ((kind: SpecArtifactKind, path: string, sourceSectionRef?: string | null) => void)
+    | undefined;
   readonly onStartEdit: (ref: string) => void;
   readonly onCancelEdit: () => void;
   readonly onSaveSection: (ref: string, title: string, body: string) => void | Promise<unknown>;
@@ -47,6 +51,7 @@ export function SakubanDocumentView({
   canWrite = false,
   revealKey,
   onSelectSection,
+  onOpenArtifact,
   onStartEdit,
   onCancelEdit,
   onSaveSection,
@@ -98,9 +103,10 @@ export function SakubanDocumentView({
       ref={rootRef}
       tabIndex={-1}
       data-sakuban="document"
+      data-editing={editingRef !== null ? "true" : undefined}
       className="h-full overflow-y-auto bg-(--sakuban-desk) px-4 py-8 outline-none scrollbar-gutter-both sm:px-6"
     >
-      <div className="mx-auto flex max-w-3xl flex-col gap-10 rounded-xl border border-border/60 bg-card px-6 py-8 shadow-xs sm:px-10 sm:py-10">
+      <div className="mx-auto flex max-w-3xl flex-col gap-10 rounded-xl border border-border/60 bg-(--sakuban-paper) px-6 py-8 shadow-xs transition-colors duration-150 sm:px-10 sm:py-10">
         {workspace.chapters.map((chapter) => (
           <section
             key={chapter.key}
@@ -114,18 +120,19 @@ export function SakubanDocumentView({
             className="flex scroll-mt-6 flex-col gap-5"
           >
             <div className="flex items-center gap-3 border-b border-border/70 pb-2">
-              <span dir="ltr" className="font-mono text-xs font-medium text-muted-foreground">
+              <span dir="ltr" className="font-mono text-xs font-medium text-foreground/70">
                 {chapter.path}
               </span>
             </div>
 
             {chapter.preamble.trim().length > 0 ? (
-              <div className="pl-4 italic text-muted-foreground">
+              <div className="pl-4 italic text-foreground/70">
                 <SakubanMarkdown
                   text={chapter.preamble}
                   workspace={workspace}
                   chapterKey={chapter.key}
                   onSelectSection={onSelectSection}
+                  onOpenArtifact={onOpenArtifact}
                 />
               </div>
             ) : null}
@@ -180,28 +187,41 @@ export function SakubanDocumentView({
                           }
                     }
                     className={cn(
-                      "scroll-my-6 rounded-md px-3 py-2 transition-colors focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
-                      isSelected && "bg-muted/25",
+                      "relative scroll-my-6 rounded-md px-3 py-2 transition-colors focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+                      isSelected && !isEditing && "bg-muted/25",
+                      isEditing && "rounded-lg bg-(--sakuban-paper-active) shadow-sm",
                     )}
                   >
                     {isEditing ? (
-                      <SakubanSectionEditor
-                        key={`${editorKeyPrefix ?? ""}:${section.ref}`}
-                        section={section}
-                        workspace={workspace}
-                        saving={saving}
-                        onSave={(title, body) => onSaveSection(section.ref, title, body)}
-                        onCancel={onCancelEdit}
-                        {...(onEditorDirtyChange ? { onDirtyChange: onEditorDirtyChange } : {})}
-                      />
+                      <>
+                        <span
+                          aria-hidden
+                          className="pointer-events-none absolute inset-y-3 start-0 z-10 border-s-3 border-primary"
+                        />
+                        <SakubanSectionEditor
+                          key={`${editorKeyPrefix ?? ""}:${section.ref}`}
+                          section={section}
+                          workspace={workspace}
+                          saving={saving}
+                          titleClassName={headingClass(section.level)}
+                          onSave={(title, body) => onSaveSection(section.ref, title, body)}
+                          onCancel={onCancelEdit}
+                          {...(onEditorDirtyChange ? { onDirtyChange: onEditorDirtyChange } : {})}
+                        />
+                      </>
                     ) : (
                       <>
-                        <h2 className={cn("mb-1.5", headingClass(section.level))}>
+                        <h2
+                          dir={textDirection(section.title)}
+                          className={cn("mb-1.5", headingClass(section.level))}
+                        >
                           <SakubanInlineMarkdown
                             text={section.title}
                             workspace={workspace}
                             chapterKey={section.chapterKey}
+                            sectionRef={section.ref}
                             onSelectSection={onSelectSection}
+                            onOpenArtifact={onOpenArtifact}
                           />
                         </h2>
                         {section.body.trim().length > 0 ? (
@@ -209,7 +229,9 @@ export function SakubanDocumentView({
                             text={section.body}
                             workspace={workspace}
                             chapterKey={section.chapterKey}
+                            sectionRef={section.ref}
                             onSelectSection={onSelectSection}
+                            onOpenArtifact={onOpenArtifact}
                           />
                         ) : null}
                       </>

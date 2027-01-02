@@ -188,7 +188,11 @@ export function SakubanSectionMeta({
             </AlertDialogTitle>
             <AlertDialogDescription>
               <T>
-                Deleting <Var>{section.title}</Var> will also remove all of its subsections.
+                Deleting{" "}
+                <bdi>
+                  <Var>{section.title}</Var>
+                </bdi>{" "}
+                will also remove all of its subsections.
               </T>
             </AlertDialogDescription>
           </AlertDialogHeader>

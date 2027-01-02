@@ -4,9 +4,10 @@ import { ProjectOverviewPage } from "../components/sakuban/ProjectOverviewPage";
 
 export interface ProjectOverviewSearch {
   readonly view?: "overview" | "board" | undefined;
-  readonly mode?: "columns" | "document" | "compare" | undefined;
+  readonly mode?: "columns" | "document" | "diagrams" | "statecharts" | "compare" | undefined;
   readonly env?: string | undefined;
   readonly project?: string | undefined;
+  readonly artifact?: string | undefined;
   readonly section?: string | undefined;
 }
 
@@ -20,11 +21,16 @@ export const Route = createFileRoute("/_chat/projects/$projectKey")({
   validateSearch: (raw: Record<string, unknown>): ProjectOverviewSearch => ({
     view: raw.view === "overview" || raw.view === "board" ? raw.view : undefined,
     mode:
-      raw.mode === "columns" || raw.mode === "document" || raw.mode === "compare"
+      raw.mode === "columns" ||
+      raw.mode === "document" ||
+      raw.mode === "diagrams" ||
+      raw.mode === "statecharts" ||
+      raw.mode === "compare"
         ? raw.mode
         : undefined,
     env: trimParam(raw.env),
     project: trimParam(raw.project),
+    artifact: trimParam(raw.artifact),
     section: trimParam(raw.section),
   }),
   component: ProjectOverviewPage,

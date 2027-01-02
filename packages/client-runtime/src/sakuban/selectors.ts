@@ -1,6 +1,14 @@
 import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
 import type { ThreadSpecOrigin } from "@t3tools/contracts/sakuban";
-import { compileContext, resolveStoredRef, type SpecWorkspace } from "@t3tools/shared/sakuban";
+import {
+  compileContext,
+  resolveLink,
+  resolveStoredRef,
+  type Section,
+  type SpecArtifactKind,
+  type SpecArtifactDescriptor,
+  type SpecWorkspace,
+} from "@t3tools/shared/sakuban";
 import * as DateTime from "effect/DateTime";
 
 import { scopedProjectKey, scopeProjectRef } from "../environment/scoped.ts";
@@ -356,4 +364,24 @@ export function buildProjectOverviewModel(input: {
     totalLinkedThreads,
     totalActiveThreads,
   };
+}
+
+export function findArtifactBacklinks(
+  workspace: SpecWorkspace,
+  kind: SpecArtifactKind,
+  path: string,
+): ReadonlyArray<Section> {
+  return workspace.sections.filter((section) =>
+    section.links.some((link) => {
+      const resolved = resolveLink(workspace, section.chapterKey, link);
+      return resolved.kind === kind && resolved.path === path;
+    }),
+  );
+}
+
+export function listSpecArtifactsByKind(
+  workspace: SpecWorkspace | null,
+  kind: SpecArtifactKind,
+): ReadonlyArray<SpecArtifactDescriptor> {
+  return workspace?.artifacts.filter((artifact) => artifact.kind === kind) ?? [];
 }

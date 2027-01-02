@@ -13,6 +13,7 @@ import {
   type Placement,
   type RunScope,
   type Section,
+  type SpecArtifactKind,
   type SpecWorkspace,
 } from "@t3tools/shared/sakuban";
 import { T, useGT } from "gt-react";
@@ -59,6 +60,9 @@ export interface SakubanColumnsCanvasProps {
   readonly revealKey?: string;
   readonly showTrail?: boolean;
   readonly onSelectSection: (ref: string) => void;
+  readonly onOpenArtifact?:
+    | ((kind: SpecArtifactKind, path: string, sourceSectionRef?: string | null) => void)
+    | undefined;
   readonly onStartEdit: (ref: string) => void;
   readonly onCancelEdit: () => void;
   readonly onSaveSection: (ref: string, title: string, body: string) => void | Promise<unknown>;
@@ -149,6 +153,7 @@ export function SakubanColumnsCanvas({
   revealKey = "",
   showTrail = true,
   onSelectSection,
+  onOpenArtifact,
   onStartEdit,
   onCancelEdit,
   onSaveSection,
@@ -356,11 +361,16 @@ export function SakubanColumnsCanvas({
       tabIndex={0}
       onKeyDown={handleKeyDown}
       data-sakuban="canvas-frame"
+      data-editing={isEditing ? "true" : undefined}
       className="relative flex h-full min-h-0 flex-col bg-(--sakuban-desk) outline-none"
     >
       {showTrail && lineageTrail.length > 0 ? (
-        <div data-sakuban="trail-strip">
-          <nav aria-label={gt`Section lineage`} data-sakuban="trail">
+        <div data-sakuban="trail-strip" className="flex min-h-9 flex-none items-center px-3 pt-2">
+          <nav
+            aria-label={gt`Section lineage`}
+            data-sakuban="trail"
+            className="inline-flex max-w-full items-center overflow-x-auto rounded-full border border-border/70 bg-card px-1.5 py-0.5 text-2xs text-muted-foreground shadow-xs"
+          >
             {lineageTrail.map((step, index) => (
               <div key={step.ref} className="flex shrink-0 items-center gap-0.5">
                 {index > 0 ? <ChevronRightIcon className="size-3 opacity-50" /> : null}
@@ -435,6 +445,7 @@ export function SakubanColumnsCanvas({
                         workspace={workspace}
                         chapterKey={group.chapterKey}
                         onSelectSection={onSelectSection}
+                        onOpenArtifact={onOpenArtifact}
                       />
                     </div>
                   ) : null}
@@ -462,6 +473,8 @@ export function SakubanColumnsCanvas({
                           index === 0 && preamble === null && "rounded-t-lg",
                           index === lastIndex && "rounded-b-lg",
                           LIGHT_CLASS[lights.get(section.ref) ?? "far"],
+                          isCardEditing &&
+                            "z-10 rounded-lg bg-(--sakuban-paper-active) text-foreground shadow-sm",
                           includedSet !== null &&
                             !includedSet.has(section.ref) &&
                             "opacity-25 hover:opacity-60",
@@ -474,7 +487,12 @@ export function SakubanColumnsCanvas({
                         }}
                         onDrop={(event) => handleCardDrop(event, section)}
                       >
-                        {isSelected ? (
+                        {isCardEditing ? (
+                          <span
+                            aria-hidden
+                            className="pointer-events-none absolute inset-y-3 start-0 z-10 border-s-3 border-primary"
+                          />
+                        ) : isSelected ? (
                           <span
                             aria-hidden
                             className="pointer-events-none absolute inset-0 z-10 rounded-lg border border-s-3 border-primary"
@@ -494,12 +512,13 @@ export function SakubanColumnsCanvas({
                         ) : null}
 
                         {isCardEditing ? (
-                          <div className="px-5 py-3">
+                          <div className="px-5 pt-3 pb-3.5">
                             <SakubanSectionEditor
                               key={`${editorKeyPrefix ?? ""}:${section.ref}`}
                               section={section}
                               workspace={workspace}
                               saving={saving}
+                              titleClassName="text-base leading-snug font-semibold"
                               {...(onEditorDirtyChange
                                 ? { onDirtyChange: onEditorDirtyChange }
                                 : {})}
@@ -546,7 +565,9 @@ export function SakubanColumnsCanvas({
                                   text={section.title}
                                   workspace={workspace}
                                   chapterKey={section.chapterKey}
+                                  sectionRef={section.ref}
                                   onSelectSection={onSelectSection}
+                                  onOpenArtifact={onOpenArtifact}
                                 />
                               </h3>
                               {renderCardMeta ? (
@@ -559,7 +580,9 @@ export function SakubanColumnsCanvas({
                               text={section.body}
                               workspace={workspace}
                               chapterKey={section.chapterKey}
+                              sectionRef={section.ref}
                               onSelectSection={onSelectSection}
+                              onOpenArtifact={onOpenArtifact}
                             />
                             {isSelected && isEmpty && canWrite ? (
                               <p className="text-sm text-muted-foreground italic">

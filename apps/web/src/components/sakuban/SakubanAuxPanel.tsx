@@ -1,7 +1,10 @@
-import { useGT } from "gt-react";
+import { T, useGT } from "gt-react";
+import { AlertCircleIcon, AlertTriangleIcon, InfoIcon, XIcon } from "lucide-react";
 import { type CSSProperties, type ReactNode, useEffect, useRef, useState } from "react";
 
 import { RightPanelResizeHandle } from "~/components/preview/RightPanelResizeHandle";
+import { Alert, AlertAction, AlertDescription, AlertTitle } from "~/components/ui/alert";
+import { Button } from "~/components/ui/button";
 import { useCloseOnBack } from "~/components/ui/open-popups";
 import { RESIZABLE_WIDTH_PROPERTY, useResizableWidth } from "~/hooks/useResizableWidth";
 import { observeResize } from "~/lib/observeResize";
@@ -153,5 +156,91 @@ export function SakubanAuxPanel({
         {children}
       </div>
     </aside>
+  );
+}
+
+export function SakubanPanelHeader({
+  title,
+  subtitle,
+  actions,
+  onClose,
+  closeLabel,
+}: {
+  readonly title: ReactNode;
+  readonly subtitle?: ReactNode;
+  readonly actions?: ReactNode;
+  readonly onClose?: (() => void) | undefined;
+  readonly closeLabel?: string | undefined;
+}) {
+  const gt = useGT();
+  return (
+    <div className="flex shrink-0 items-start justify-between gap-2 border-b border-border/60 px-4 py-3">
+      <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+        <h2 dir="auto" className="truncate text-sm font-semibold text-foreground">
+          {title}
+        </h2>
+        {subtitle ? <div className="min-w-0 text-xs text-muted-foreground">{subtitle}</div> : null}
+      </div>
+      {actions || onClose ? (
+        <div className="flex shrink-0 items-center gap-1">
+          {actions}
+          {onClose ? (
+            <Button
+              type="button"
+              size="icon-xs"
+              variant="ghost-muted"
+              aria-label={closeLabel ?? gt`Close panel`}
+              onClick={onClose}
+            >
+              <XIcon />
+            </Button>
+          ) : null}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+const INLINE_ALERT_ICONS = {
+  error: AlertCircleIcon,
+  warning: AlertTriangleIcon,
+  info: InfoIcon,
+} as const;
+
+export function SakubanInlineAlert({
+  variant = "error",
+  title,
+  message,
+  onRetry,
+  retryLabel,
+  role,
+}: {
+  readonly variant?: "error" | "warning" | "info" | undefined;
+  readonly title?: ReactNode;
+  readonly message: ReactNode;
+  readonly onRetry?: (() => void) | undefined;
+  readonly retryLabel?: string | undefined;
+  readonly role?: "alert" | "status" | "note" | undefined;
+}) {
+  const Icon = INLINE_ALERT_ICONS[variant];
+  return (
+    <Alert
+      size="compact"
+      variant={variant}
+      role={role ?? (variant === "error" ? "alert" : "status")}
+    >
+      <Icon />
+      {title ? <AlertTitle>{title}</AlertTitle> : null}
+      <AlertDescription>
+        <span className="wrap-anywhere">{message}</span>
+      </AlertDescription>
+      {onRetry ? (
+        <AlertAction>
+          <Button type="button" size="xs" variant="outline" onClick={onRetry}>
+            {retryLabel ?? <T>Retry</T>}
+          </Button>
+        </AlertAction>
+      ) : null}
+    </Alert>
   );
 }

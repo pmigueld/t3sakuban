@@ -5,19 +5,26 @@ import {
   resolveLink,
   toLinkTarget,
   type LinkTarget,
+  type SpecArtifactKind,
   type SpecWorkspace,
 } from "@t3tools/shared/sakuban";
 import type { Components } from "hast-util-to-jsx-runtime";
+import { GitForkIcon, ShapesIcon } from "lucide-react";
 import { createContext, useContext, type ReactNode } from "react";
 
 import { createMarkdownRenderer } from "~/components/chat/markdownRenderer";
+import { textDirection } from "~/textDirection";
 
 import "./sakubanCanvas.css";
 
 interface SakubanMarkdownContextValue {
   readonly workspace: SpecWorkspace;
   readonly chapterKey: string;
+  readonly sectionRef?: string | null | undefined;
   readonly onSelectSection: (ref: string) => void;
+  readonly onOpenArtifact?:
+    | ((kind: SpecArtifactKind, path: string, sourceSectionRef?: string | null) => void)
+    | undefined;
 }
 
 const SakubanMarkdownContext = createContext<SakubanMarkdownContextValue | null>(null);
@@ -99,7 +106,7 @@ function SakubanWikiLink({
 
   if (!ctx) {
     return (
-      <span data-sakuban="wikilink" data-broken="true">
+      <span dir="auto" data-sakuban="wikilink" data-broken="true">
         {children}
       </span>
     );
@@ -112,6 +119,7 @@ function SakubanWikiLink({
     return (
       <button
         type="button"
+        dir="auto"
         data-sakuban="wikilink"
         onClick={(event) => {
           event.preventDefault();
@@ -124,6 +132,26 @@ function SakubanWikiLink({
     );
   }
 
+  if (resolved.kind === "diagram" || resolved.kind === "statechart") {
+    const Icon = resolved.kind === "diagram" ? ShapesIcon : GitForkIcon;
+    return (
+      <button
+        type="button"
+        data-sakuban="artifact-chip"
+        data-artifact-kind={resolved.kind}
+        disabled={!ctx.onOpenArtifact}
+        onClick={(event) => {
+          event.preventDefault();
+          event.stopPropagation();
+          ctx.onOpenArtifact?.(resolved.kind, resolved.path, ctx.sectionRef);
+        }}
+      >
+        <Icon aria-hidden />
+        <span dir="auto">{auto ? resolved.name : children}</span>
+      </button>
+    );
+  }
+
   if (resolved.kind === "chapter") {
     const chapter = ctx.workspace.chapterByKey.get(resolved.chapterKey);
     const firstSection = chapter?.sections[0];
@@ -132,6 +160,7 @@ function SakubanWikiLink({
       return (
         <button
           type="button"
+          dir="auto"
           data-sakuban="wikilink"
           onClick={(event) => {
             event.preventDefault();
@@ -146,7 +175,7 @@ function SakubanWikiLink({
   }
 
   return (
-    <span data-sakuban="wikilink" data-broken="true">
+    <span dir="auto" data-sakuban="wikilink" data-broken="true">
       {children}
     </span>
   );
@@ -206,7 +235,11 @@ export interface SakubanMarkdownProps {
   readonly text: string;
   readonly workspace: SpecWorkspace;
   readonly chapterKey: string;
+  readonly sectionRef?: string | null | undefined;
   readonly onSelectSection: (ref: string) => void;
+  readonly onOpenArtifact?:
+    | ((kind: SpecArtifactKind, path: string, sourceSectionRef?: string | null) => void)
+    | undefined;
   readonly className?: string;
 }
 
@@ -214,7 +247,9 @@ export function SakubanMarkdown({
   text,
   workspace,
   chapterKey,
+  sectionRef,
   onSelectSection,
+  onOpenArtifact,
   className,
 }: SakubanMarkdownProps) {
   if (!text.trim()) return null;
@@ -223,8 +258,10 @@ export function SakubanMarkdown({
   blockRenderer.remember(entry);
 
   return (
-    <SakubanMarkdownContext.Provider value={{ workspace, chapterKey, onSelectSection }}>
-      <div data-sakuban="prose" className={className}>
+    <SakubanMarkdownContext.Provider
+      value={{ workspace, chapterKey, sectionRef, onSelectSection, onOpenArtifact }}
+    >
+      <div dir={textDirection(text)} data-sakuban="prose" className={className}>
         {blockRenderer.element(entry)}
       </div>
     </SakubanMarkdownContext.Provider>
@@ -235,14 +272,18 @@ export function SakubanInlineMarkdown({
   text,
   workspace,
   chapterKey,
+  sectionRef,
   onSelectSection,
+  onOpenArtifact,
 }: Omit<SakubanMarkdownProps, "className">) {
   const transformed = wikilinksToMarkdown(text);
   const entry = inlineRenderer.parse(transformed);
   inlineRenderer.remember(entry);
 
   return (
-    <SakubanMarkdownContext.Provider value={{ workspace, chapterKey, onSelectSection }}>
+    <SakubanMarkdownContext.Provider
+      value={{ workspace, chapterKey, sectionRef, onSelectSection, onOpenArtifact }}
+    >
       {inlineRenderer.element(entry)}
     </SakubanMarkdownContext.Provider>
   );

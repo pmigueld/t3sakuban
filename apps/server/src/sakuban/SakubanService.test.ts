@@ -1,5 +1,7 @@
+import * as NodeZlib from "node:zlib";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, expect, it } from "@effect/vitest";
+import { ChatAttachmentId } from "@t3tools/contracts/chatAttachment";
 import { ProjectId, RunAttemptId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type {
   OrchestrationV2ConversationMessage,
@@ -18,6 +20,8 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 
+import { createPendingAttachmentId, planAttachmentClaim } from "../attachmentStore.ts";
+import * as ServerConfig from "../config.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as ProcessRunner from "../processRunner.ts";
 import * as ProjectService from "../project/ProjectService.ts";
@@ -146,6 +150,56 @@ function makeSakubanLayer(
 
   return SakubanService.layer.pipe(Layer.provide(projectLayer), Layer.provide(threadLayer));
 }
+
+const pngChunk = (type: string, data: Uint8Array) => {
+  const body = Buffer.concat([Buffer.from(type, "latin1"), data]);
+  const length = Buffer.alloc(4);
+  length.writeUInt32BE(data.byteLength);
+  const crc = Buffer.alloc(4);
+  crc.writeUInt32BE(NodeZlib.crc32(body));
+  return Buffer.concat([length, body, crc]);
+};
+
+/** A PNG shaped like Excalidraw's export: the scene is deflated into a byte string in `tEXt`. */
+const excalidrawPng = (label: string, width = 640) => {
+  const header = Buffer.alloc(13);
+  header.writeUInt32BE(width, 0);
+  header.writeUInt32BE(480, 4);
+  header.set([8, 6, 0, 0, 0], 8);
+  const scene = JSON.stringify({
+    type: "excalidraw",
+    elements: [
+      { id: "a", type: "rectangle" },
+      { id: "b", type: "rectangle" },
+      { id: "ta", type: "text", text: label, containerId: "a" },
+      { id: "tb", type: "text", text: "Café", containerId: "b" },
+      {
+        id: "edge",
+        type: "arrow",
+        startBinding: { elementId: "a" },
+        endBinding: { elementId: "b" },
+      },
+    ],
+  });
+  const envelope = JSON.stringify({
+    version: "1",
+    encoding: "bstring",
+    compressed: true,
+    encoded: NodeZlib.deflateSync(scene).toString("latin1"),
+  });
+  return Buffer.concat([
+    Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]),
+    pngChunk("IHDR", header),
+    pngChunk("tEXt", Buffer.from(`application/vnd.excalidraw+json\0${envelope}`, "latin1")),
+    pngChunk("IEND", Buffer.alloc(0)),
+  ]);
+};
+
+const MACHINE = JSON.stringify({
+  id: "checkout",
+  initial: "idle",
+  states: { idle: { on: { PAY: "paid" } }, paid: { type: "final" } },
+});
 
 let randomDraws = 0;
 const BaseTestLayer = Layer.mergeAll(
@@ -775,5 +829,546 @@ describe("SakubanService", () => {
         expect(diff.sectionRef).toBe("01-identity#login-id");
         expect(diff.changes).toEqual([]);
       }).pipe(Effect.provide(BaseTestLayer)),
+  );
+
+  it.effect("writeDiagram stores an Excalidraw PNG, describes its scene, and guards writes", () =>
+    Effect.gen(function* () {
+      const repo = yield* createTempGitRepo();
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const projectId = ProjectId.make("proj-diagram");
+      const diagram = { projectId, path: "diagrams/checkout.excalidraw.png" };
+      yield* Effect.gen(function* () {
+        const sakuban = yield* SakubanService.SakubanService;
+        const first = excalidrawPng("Cart");
+        const created = yield* sakuban.writeDiagram({
+          ...diagram,
+          pngBase64: first.toString("base64"),
+          baseHash: null,
+        });
+        if (created.status !== "ok") return yield* Effect.die("expected ok");
+        expect(created.artifact).toMatchObject({
+          kind: "diagram",
+          width: 640,
+          height: 480,
+          sizeBytes: first.byteLength,
+        });
+        expect(created.artifact.summaryText).toContain(
+          "Source: spec/diagrams/checkout.excalidraw.png",
+        );
+        expect(created.artifact.summaryText).toContain("- Cart -> Café");
+        expect(created.artifact.contextHash).not.toBe(created.artifact.hash);
+        expect(Buffer.from(yield* fs.readFile(path.join(repo, "spec", diagram.path)))).toEqual(
+          first,
+        );
+
+        const snapshot = yield* sakuban.getWorkspace({ projectId });
+        expect(snapshot.artifacts).toEqual([created.artifact]);
+        expect(snapshot.git?.dirtySpecFiles).toEqual([diagram.path]);
+
+        const stale = yield* sakuban.writeDiagram({
+          ...diagram,
+          pngBase64: excalidrawPng("Basket").toString("base64"),
+          baseHash: null,
+        });
+        expect(stale).toEqual({ status: "conflict", current: created.artifact });
+
+        const notPng = yield* Effect.flip(
+          sakuban.writeDiagram({
+            ...diagram,
+            pngBase64: Buffer.from("<svg/>").toString("base64"),
+            baseHash: created.artifact.hash,
+          }),
+        );
+        expect(notPng.code).toBe("invalid_diagram");
+
+        yield* fs.symlink(path.join(repo, "spec", "diagrams"), path.join(repo, "spec", "linked"));
+        for (const badPath of ["../out.png", ".hidden/a.png", "a.svg", "linked/a.png"]) {
+          const refused = yield* Effect.flip(
+            sakuban.writeDiagram({
+              projectId,
+              path: badPath,
+              pngBase64: first.toString("base64"),
+              baseHash: null,
+            }),
+          );
+          expect(refused.code).toBe("invalid_path");
+        }
+      }).pipe(Effect.provide(makeSakubanLayer(projectId, repo)));
+    }).pipe(Effect.provide(BaseTestLayer)),
+  );
+
+  it.effect("writeDiagram takes one pending upload and removes it once saved or refused", () =>
+    Effect.gen(function* () {
+      const repo = yield* createTempGitRepo();
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const projectId = ProjectId.make("proj-diagram-upload");
+      const diagram = { projectId, path: "diagrams/checkout.excalidraw.png", baseHash: null };
+      const png = excalidrawPng("Cart");
+      yield* Effect.gen(function* () {
+        const { attachmentsDir } = yield* ServerConfig.ServerConfig;
+        yield* fs.makeDirectory(attachmentsDir, { recursive: true });
+        const stage = Effect.fnUntraced(function* (id: string, bytes: Uint8Array) {
+          const file = path.join(attachmentsDir, `${id}.png`);
+          yield* fs.writeFile(file, bytes);
+          return { file, uploadAttachmentId: ChatAttachmentId.make(id) };
+        });
+        yield* Effect.gen(function* () {
+          const sakuban = yield* SakubanService.SakubanService;
+          const { uploadAttachmentId, file } = yield* stage(createPendingAttachmentId(), png);
+
+          for (const source of [{}, { uploadAttachmentId, pngBase64: png.toString("base64") }]) {
+            const refused = yield* Effect.flip(sakuban.writeDiagram({ ...diagram, ...source }));
+            expect(refused.code).toBe("invalid_diagram");
+          }
+          const conflict = yield* sakuban.writeDiagram({
+            ...diagram,
+            uploadAttachmentId,
+            baseHash: "stale",
+          });
+          expect(conflict.status).toBe("conflict");
+          expect(yield* fs.exists(file)).toBe(true);
+
+          const saved = yield* sakuban.writeDiagram({ ...diagram, uploadAttachmentId });
+          expect(saved.status).toBe("ok");
+          expect(Buffer.from(yield* fs.readFile(path.join(repo, "spec", diagram.path)))).toEqual(
+            png,
+          );
+          expect(yield* fs.exists(file)).toBe(false);
+
+          const owned = yield* stage(
+            createPendingAttachmentId().replace("pending", "thread-other"),
+            png,
+          );
+          const foreign = yield* Effect.flip(
+            sakuban.writeDiagram({
+              ...diagram,
+              path: "diagrams/foreign.png",
+              uploadAttachmentId: owned.uploadAttachmentId,
+            }),
+          );
+          expect(foreign.code).toBe("attachment_not_found");
+          expect(yield* fs.exists(owned.file)).toBe(true);
+
+          for (const bytes of [Buffer.from("<svg/>"), Buffer.alloc(10 * 1024 * 1024 + 1)]) {
+            const bad = yield* stage(createPendingAttachmentId(), bytes);
+            const refused = yield* Effect.flip(
+              sakuban.writeDiagram({ ...diagram, uploadAttachmentId: bad.uploadAttachmentId }),
+            );
+            expect(refused.code).toBe("invalid_diagram");
+            expect(yield* fs.exists(bad.file)).toBe(false);
+          }
+        }).pipe(Effect.provide(makeSakubanLayer(projectId, repo)));
+      }).pipe(Effect.provide(ServerConfig.layerTest(repo, { prefix: "t3-sakuban-config-" })));
+    }).pipe(Effect.provide(BaseTestLayer)),
+  );
+
+  it.effect("a same-size diagram write with an unchanged mtime is not served from the cache", () =>
+    Effect.gen(function* () {
+      const repo = yield* createTempGitRepo();
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const projectId = ProjectId.make("proj-diagram-cache");
+      const diagram = { projectId, path: "diagrams/a.png" };
+      const file = path.join(repo, "spec", diagram.path);
+      const mtime = 1_700_000_000;
+      const sameSize = (label: string) => Buffer.concat([excalidrawPng(label)], 1024);
+      const [first, second] = [sameSize("Cart"), sameSize("Basket")];
+      yield* Effect.gen(function* () {
+        const sakuban = yield* SakubanService.SakubanService;
+        const created = yield* sakuban.writeDiagram({
+          ...diagram,
+          pngBase64: first.toString("base64"),
+          baseHash: null,
+        });
+        if (created.status !== "ok") return yield* Effect.die("expected ok");
+        yield* fs.utimes(file, mtime, mtime);
+        yield* sakuban.getWorkspace({ projectId });
+
+        const updated = yield* sakuban.writeDiagram({
+          ...diagram,
+          pngBase64: second.toString("base64"),
+          baseHash: created.artifact.hash,
+        });
+        if (updated.status !== "ok") return yield* Effect.die("expected ok");
+        yield* fs.utimes(file, mtime, mtime);
+        const { artifacts } = yield* sakuban.getWorkspace({ projectId });
+        expect(artifacts).toMatchObject([{ path: diagram.path, hash: updated.artifact.hash }]);
+      }).pipe(Effect.provide(makeSakubanLayer(projectId, repo)));
+    }).pipe(Effect.provide(BaseTestLayer)),
+  );
+
+  it.effect("a spec directory symlinked outside the workspace is not indexed", () =>
+    Effect.gen(function* () {
+      const repo = yield* createTempGitRepo();
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const outside = yield* fs.makeTempDirectoryScoped({ prefix: "t3-sakuban-outside-" });
+      const projectId = ProjectId.make("proj-external-spec");
+      yield* fs.writeFileString(path.join(outside, "secret.md"), "# Secret\n");
+      yield* fs.writeFile(path.join(outside, "secret.png"), excalidrawPng("Secret"));
+      yield* fs.symlink(outside, path.join(repo, "spec"));
+      const snapshot = yield* SakubanService.SakubanService.pipe(
+        Effect.flatMap((sakuban) => sakuban.getWorkspace({ projectId })),
+        Effect.provide(makeSakubanLayer(projectId, repo)),
+      );
+      expect(snapshot).toMatchObject({ files: [], artifacts: [] });
+    }).pipe(Effect.provide(BaseTestLayer)),
+  );
+
+  it.effect("an oversized statechart is skipped, never overwritten, and never looks deleted", () =>
+    Effect.gen(function* () {
+      const repo = yield* createTempGitRepo();
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const projectId = ProjectId.make("proj-oversized");
+      const threadId = ThreadId.make("thread-oversized");
+      const spec = path.join(repo, "spec");
+      const chart = path.join(spec, "big.machine.json");
+      yield* fs.makeDirectory(spec);
+      yield* fs.writeFileString(chart, MACHINE);
+      yield* fs.writeFileString(path.join(spec, "ok.machine.json"), MACHINE);
+      yield* fs.writeFileString(path.join(spec, "01-core.md"), "# Core\n");
+      yield* runGit(repo, ["add", "-A"]);
+      yield* runGit(repo, ["commit", "-m", "spec"]);
+      const baseCommit = yield* runGit(repo, ["rev-parse", "HEAD"]);
+      yield* fs.writeFileString(chart, MACHINE + " ".repeat(1024 * 1024));
+
+      yield* Effect.gen(function* () {
+        const sakuban = yield* SakubanService.SakubanService;
+        const { artifacts } = yield* sakuban.getWorkspace({ projectId });
+        expect(artifacts?.map((a) => a.path)).toEqual(["ok.machine.json"]);
+
+        const refused = yield* Effect.flip(
+          sakuban.writeStatechart({
+            projectId,
+            path: "big.machine.json",
+            content: MACHINE,
+            baseHash: null,
+          }),
+        );
+        expect(refused.code).toBe("artifact_too_large");
+
+        const launch = yield* sakuban.prepareLaunch({
+          projectId,
+          sectionRef: "01-core#core",
+          scope: "slice",
+        });
+        const tree = yield* runGit(repo, ["ls-tree", "-r", "--name-only", launch.baseCommit!]);
+        expect(tree.split("\n")).toContain("spec/big.machine.json");
+
+        expect((yield* sakuban.getThreadProposals({ projectId, threadId })).files).toEqual([]);
+      }).pipe(
+        Effect.provide(
+          makeSakubanLayer(projectId, repo, {
+            id: threadId,
+            projectId,
+            worktreePath: repo,
+            specOrigin: { sectionRef: "01-core#core", scope: "slice", revision: "r", baseCommit },
+          }),
+        ),
+      );
+
+      yield* runGit(repo, ["checkout", "-b", "oversized-branch"]);
+      yield* runGit(repo, ["add", "spec/big.machine.json"]);
+      yield* runGit(repo, ["commit", "-m", "oversized chart"]);
+      yield* runGit(repo, ["checkout", "-"]);
+
+      const branchProposals = yield* SakubanService.SakubanService.pipe(
+        Effect.flatMap((sakuban) => sakuban.getThreadProposals({ projectId, threadId })),
+        Effect.provide(
+          makeSakubanLayer(projectId, repo, {
+            id: threadId,
+            projectId,
+            worktreePath: null,
+            branch: "oversized-branch",
+            specOrigin: { sectionRef: "01-core#core", scope: "slice", revision: "r", baseCommit },
+          }),
+        ),
+      );
+      expect(branchProposals.files).toEqual([]);
+    }).pipe(Effect.provide(BaseTestLayer)),
+  );
+
+  it.effect("prepareLaunch leaves out PNGs over 2000px but keeps their text", () =>
+    Effect.gen(function* () {
+      const repo = yield* createTempGitRepo();
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const projectId = ProjectId.make("proj-large-png");
+      const spec = path.join(repo, "spec");
+      yield* fs.makeDirectory(spec);
+      yield* fs.writeFileString(
+        path.join(spec, "01-core.md"),
+        "# Core\n\n[[diagram:fits]] [[diagram:wide]]\n",
+      );
+      yield* fs.writeFile(path.join(spec, "fits.png"), excalidrawPng("Fits", 2000));
+      yield* fs.writeFile(path.join(spec, "wide.png"), excalidrawPng("Wide", 2001));
+      const launch = yield* SakubanService.SakubanService.pipe(
+        Effect.flatMap((sakuban) =>
+          sakuban.prepareLaunch({
+            projectId,
+            sectionRef: "01-core#core",
+            scope: "slice",
+            attachmentCopies: 20,
+          }),
+        ),
+        Effect.provide(
+          makeSakubanLayer(projectId, repo).pipe(
+            Layer.provide(ServerConfig.layerTest(repo, { prefix: "t3-sakuban-config-" })),
+          ),
+        ),
+      );
+      expect(launch.attachmentSets).toHaveLength(20);
+      expect(launch.attachmentSets?.[0]?.map((a) => a.name)).toEqual(["fits.png"]);
+      expect(launch.promptText).toContain('<diagram path="spec/wide.png"');
+    }).pipe(Effect.provide(BaseTestLayer)),
+  );
+
+  it.effect("statecharts round-trip, conflict on stale hashes, and reject unsafe JSON", () =>
+    Effect.gen(function* () {
+      const repo = yield* createTempGitRepo();
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const projectId = ProjectId.make("proj-statechart");
+      const chart = { projectId, path: "statecharts/checkout.machine.json" };
+      yield* Effect.gen(function* () {
+        const sakuban = yield* SakubanService.SakubanService;
+        expect((yield* Effect.flip(sakuban.readStatechart(chart))).code).toBe("not_found");
+
+        const created = yield* sakuban.writeStatechart({
+          ...chart,
+          content: MACHINE,
+          baseHash: null,
+        });
+        if (created.status !== "ok") return yield* Effect.die("expected ok");
+        expect(yield* sakuban.readStatechart(chart)).toEqual({
+          artifact: created.artifact,
+          content: MACHINE,
+        });
+
+        const stale = yield* sakuban.writeStatechart({
+          ...chart,
+          content: MACHINE,
+          baseHash: "stale",
+        });
+        expect(stale).toEqual({
+          status: "conflict",
+          current: created.artifact,
+          currentContent: MACHINE,
+        });
+
+        for (const content of [
+          "{ nope",
+          '{"__proto__":{"polluted":true},"states":{}}',
+          '{"initial":"a","states":{"a":{"on":{"GO":{"target":"a","guard":{"run":"x"}}}}}}',
+        ]) {
+          const rejected = yield* Effect.flip(
+            sakuban.writeStatechart({ ...chart, content, baseHash: created.artifact.hash }),
+          );
+          expect(rejected.code).toBe("invalid_statechart");
+        }
+
+        expect(yield* sakuban.deleteArtifact({ ...chart, baseHash: "stale" })).toEqual({
+          status: "conflict",
+          current: created.artifact,
+        });
+        expect(
+          yield* sakuban.deleteArtifact({ ...chart, baseHash: created.artifact.hash }),
+        ).toEqual({ status: "ok" });
+
+        // A file broken outside the editor must stay listed, so it can be opened and fixed.
+        yield* fs.writeFileString(path.join(repo, "spec", chart.path), "{ nope");
+        const { artifacts } = yield* sakuban.getWorkspace({ projectId });
+        expect(artifacts).toMatchObject([{ path: chart.path, summaryText: "{ nope" }]);
+      }).pipe(Effect.provide(makeSakubanLayer(projectId, repo)));
+    }).pipe(Effect.provide(BaseTestLayer)),
+  );
+
+  it.effect(
+    "a launch snapshots artifacts, stages one claimable PNG per copy, and keeps a diffable baseline",
+    () =>
+      Effect.gen(function* () {
+        const repo = yield* createTempGitRepo();
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const projectId = ProjectId.make("proj-launch-artifacts");
+        const threadId = ThreadId.make("thread-launch-artifacts");
+        const diagramPath = "diagrams/checkout.excalidraw.png";
+        const chartPath = "statecharts/checkout.machine.json";
+        const png = excalidrawPng("Cart");
+
+        yield* fs.makeDirectory(path.join(repo, "spec"));
+        yield* fs.writeFileString(path.join(repo, "spec", "old.machine.json"), MACHINE);
+        yield* fs.writeFileString(path.join(repo, "spec", "notes.txt"), "keep\n");
+        yield* fs.symlink("notes.txt", path.join(repo, "spec", "link.png"));
+        yield* runGit(repo, ["add", "-A"]);
+        yield* runGit(repo, ["commit", "-m", "spec"]);
+        yield* fs.remove(path.join(repo, "spec", "old.machine.json"));
+        yield* fs.remove(path.join(repo, "spec", "notes.txt"));
+
+        yield* Effect.gen(function* () {
+          const { attachmentsDir } = yield* ServerConfig.ServerConfig;
+          const launch = yield* Effect.gen(function* () {
+            const sakuban = yield* SakubanService.SakubanService;
+            yield* sakuban.writeChapter({
+              projectId,
+              path: "01-core.md",
+              content: "# Core\n\n## Pay\n\n[[diagram:checkout]] and [[statechart:checkout]]\n",
+              baseHash: null,
+            });
+            const diagram = yield* sakuban.writeDiagram({
+              projectId,
+              path: diagramPath,
+              pngBase64: png.toString("base64"),
+              baseHash: null,
+            });
+            yield* sakuban.writeStatechart({
+              projectId,
+              path: chartPath,
+              content: MACHINE,
+              baseHash: null,
+            });
+            const target = { projectId, sectionRef: "01-core#pay", scope: "slice" as const };
+            const compiled = yield* sakuban.compileContext(target);
+            expect(compiled.referencedStatechartPaths).toEqual([chartPath]);
+            const prepared = yield* sakuban.prepareLaunch({
+              ...target,
+              expectedRevision: compiled.revision,
+              attachmentCopies: 2,
+            });
+            expect(
+              (yield* sakuban.prepareLaunch({ ...target, attachmentCopies: 0 })).attachmentSets,
+            ).toEqual([]);
+            if (diagram.status !== "ok") return yield* Effect.die("expected ok");
+            yield* sakuban.writeDiagram({
+              projectId,
+              path: diagramPath,
+              pngBase64: excalidrawPng("Basket").toString("base64"),
+              baseHash: diagram.artifact.hash,
+            });
+            return prepared;
+          }).pipe(Effect.provide(makeSakubanLayer(projectId, repo)));
+
+          expect(launch.promptText).toContain("<diagram ");
+          expect(launch.promptText).toContain("<statechart ");
+          expect(launch.referencedDiagramPaths).toEqual([diagramPath]);
+
+          const tree = yield* runGit(repo, ["ls-tree", "-r", "--name-only", launch.baseCommit!]);
+          expect(tree.split("\n")).toEqual([
+            "README.md",
+            "spec/01-core.md",
+            `spec/${diagramPath}`,
+            "spec/link.png",
+            "spec/notes.txt",
+            `spec/${chartPath}`,
+          ]);
+
+          const attachments = (launch.attachmentSets ?? []).flat();
+          expect(launch.attachmentSets).toHaveLength(2);
+          expect(new Set(attachments.map((a) => a.id)).size).toBe(2);
+          for (const attachment of attachments) {
+            expect(attachment).toMatchObject({
+              type: "image",
+              name: "checkout.excalidraw.png",
+              mimeType: "image/png",
+              sizeBytes: png.byteLength,
+            });
+            const claim = planAttachmentClaim({
+              attachmentsDir,
+              threadId,
+              attachmentId: attachment.id,
+            });
+            if (!claim.ok) return yield* Effect.die(claim.reason);
+            expect(Buffer.from(yield* fs.readFile(claim.currentPath))).toEqual(png);
+          }
+
+          const diff = yield* SakubanService.SakubanService.pipe(
+            Effect.flatMap((sakuban) => sakuban.getThreadSpecDiff({ projectId, threadId })),
+            Effect.provide(
+              makeSakubanLayer(projectId, repo, {
+                id: threadId,
+                projectId,
+                specOrigin: {
+                  sectionRef: launch.sectionRef,
+                  scope: launch.scope,
+                  revision: launch.revision,
+                  baseCommit: launch.baseCommit,
+                },
+              }),
+            ),
+          );
+          expect(diff.baselineAvailable).toBe(true);
+          expect(diff.changes.map((c) => `${c.ref}:${c.kind}`)).toEqual([
+            `diagram:${diagramPath}:modified`,
+          ]);
+        }).pipe(Effect.provide(ServerConfig.layerTest(repo, { prefix: "t3-sakuban-config-" })));
+      }).pipe(Effect.provide(BaseTestLayer)),
+  );
+
+  it.effect("getThreadProposals includes statechart edits but never diagrams", () =>
+    Effect.gen(function* () {
+      const repo = yield* createTempGitRepo();
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const projectId = ProjectId.make("proj-proposals-artifacts");
+      const threadId = ThreadId.make("thread-proposals-artifacts");
+      const spec = path.join(repo, "spec");
+      yield* fs.makeDirectory(spec);
+      yield* fs.writeFileString(path.join(spec, "a.machine.json"), MACHINE);
+      yield* fs.writeFile(path.join(spec, "a.excalidraw.png"), excalidrawPng("Cart"));
+      yield* runGit(repo, ["add", "-A"]);
+      yield* runGit(repo, ["commit", "-m", "spec"]);
+      const baseCommit = yield* runGit(repo, ["rev-parse", "HEAD"]);
+
+      const worktree = yield* fs.makeTempDirectoryScoped({ prefix: "t3-sakuban-worktree-" });
+      const proposed = MACHINE.replace("PAY", "SETTLE");
+      yield* fs.makeDirectory(path.join(worktree, "spec"));
+      yield* fs.writeFileString(path.join(worktree, "spec", "a.machine.json"), proposed);
+      yield* fs.writeFile(path.join(worktree, "spec", "a.excalidraw.png"), excalidrawPng("New"));
+
+      const result = yield* SakubanService.SakubanService.pipe(
+        Effect.flatMap((sakuban) => sakuban.getThreadProposals({ projectId, threadId })),
+        Effect.provide(
+          makeSakubanLayer(projectId, repo, {
+            id: threadId,
+            projectId,
+            worktreePath: worktree,
+            specOrigin: { sectionRef: "a#a", scope: "slice", revision: "r", baseCommit },
+          }),
+        ),
+      );
+      expect(result.files).toEqual([
+        {
+          path: "a.machine.json",
+          baseContent: MACHINE,
+          proposedContent: proposed,
+          currentContent: MACHINE,
+        },
+      ]);
+    }).pipe(Effect.provide(BaseTestLayer)),
+  );
+
+  it.effect("concurrent writes from the same base let one through and report the rest", () =>
+    Effect.gen(function* () {
+      const repo = yield* createTempGitRepo();
+      const projectId = ProjectId.make("proj-concurrent");
+      yield* Effect.gen(function* () {
+        const sakuban = yield* SakubanService.SakubanService;
+        const results = yield* Effect.forEach(
+          ["one", "two", "three", "four"],
+          (content) =>
+            sakuban.writeChapter({ projectId, path: "new/01.md", content, baseHash: null }),
+          { concurrency: "unbounded" },
+        );
+        const written = results.flatMap((r) => (r.status === "ok" ? [r.file] : []));
+        expect(written).toHaveLength(1);
+        for (const result of results) {
+          if (result.status === "conflict") expect(result.current).toEqual(written[0]);
+        }
+        expect((yield* sakuban.getWorkspace({ projectId })).files).toEqual(written);
+      }).pipe(Effect.provide(makeSakubanLayer(projectId, repo)));
+    }).pipe(Effect.provide(BaseTestLayer)),
   );
 });
