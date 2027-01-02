@@ -149,6 +149,11 @@ interface StatechartEditorPaneProps {
   readonly artifact: SpecArtifactDescriptor;
   readonly canWrite: boolean;
   readonly availableEditors: readonly EditorId[];
+  readonly backToCard?:
+    | {
+        readonly onNavigate: () => void;
+      }
+    | undefined;
   readonly onWorkspaceMutated: () => void;
   readonly onDeleted: () => void;
   readonly onRegisterFlush?: ((flush: (() => Promise<boolean>) | null) => void) | undefined;
@@ -164,6 +169,7 @@ function StatechartEditorPane({
   artifact,
   canWrite,
   availableEditors,
+  backToCard,
   onWorkspaceMutated,
   onDeleted,
   onRegisterFlush,
@@ -329,7 +335,14 @@ function StatechartEditorPane({
   };
 
   const handleSaveShortcut = useEffectEvent((event: KeyboardEvent) => {
-    if (!(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== "s") return;
+    if (
+      !(event.metaKey || event.ctrlKey) ||
+      event.shiftKey ||
+      event.altKey ||
+      event.key.toLowerCase() !== "s"
+    ) {
+      return;
+    }
     event.preventDefault();
     event.stopPropagation();
     // Before the first read the draft is an empty placeholder, not invalid JSON to report.
@@ -365,6 +378,7 @@ function StatechartEditorPane({
     ) ?? Promise.resolve(false));
     if (!confirmed) return;
 
+    controller.pause();
     setIsDeleting(true);
     const result = await deleteArtifact({
       environmentId,
@@ -420,6 +434,14 @@ function StatechartEditorPane({
         title={displayName}
         displayPath={`${specDir}/${artifact.path}`}
         status={saveStatus}
+        backToCard={
+          backToCard
+            ? {
+                onNavigate: backToCard.onNavigate,
+                disabled: isDeleting,
+              }
+            : undefined
+        }
         actions={
           <>
             {canWrite ? (
@@ -797,6 +819,11 @@ export function SakubanStatechartsView({
           artifact={activeArtifact}
           canWrite={canWrite}
           availableEditors={availableEditors}
+          backToCard={
+            !railOpen && returnToSectionRef
+              ? { onNavigate: () => onNavigateToSection(returnToSectionRef) }
+              : undefined
+          }
           onWorkspaceMutated={onWorkspaceMutated}
           onDeleted={() =>
             selectPath(

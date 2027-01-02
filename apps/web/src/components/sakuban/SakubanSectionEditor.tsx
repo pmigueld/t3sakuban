@@ -5,7 +5,7 @@ import {
   type SpecWorkspace,
 } from "@t3tools/shared/sakuban";
 import { T, useGT } from "gt-react";
-import { useEffect, useRef, useState, type KeyboardEvent } from "react";
+import { useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
 
 import { Badge } from "~/components/ui/badge";
 import { Button } from "~/components/ui/button";
@@ -87,6 +87,7 @@ export function SakubanSectionEditor({
   onDirtyChange,
 }: SakubanSectionEditorProps) {
   const gt = useGT();
+  const suggestionsListboxId = useId();
   const [title, setTitle] = useState(section.title);
   const [body, setBody] = useState(section.body);
   const [cursorPos, setCursorPos] = useState(0);
@@ -231,6 +232,10 @@ export function SakubanSectionEditor({
         <textarea
           dir="auto"
           aria-label={gt`Section body`}
+          aria-controls={suggestions.length > 0 ? suggestionsListboxId : undefined}
+          aria-activedescendant={
+            suggestions.length > 0 ? `${suggestionsListboxId}-option-${highlightIdx}` : undefined
+          }
           ref={bodyRef}
           value={body}
           disabled={saving}
@@ -251,6 +256,7 @@ export function SakubanSectionEditor({
         />
         {suggestions.length > 0 ? (
           <div
+            id={suggestionsListboxId}
             role="listbox"
             aria-label={gt`Link suggestions`}
             className="absolute right-0 left-0 z-20 mt-1 max-h-48 overflow-y-auto rounded-md border border-border bg-popover p-1 shadow-md"
@@ -258,6 +264,7 @@ export function SakubanSectionEditor({
             {suggestions.map((candidate, index) => (
               <button
                 key={candidate.key}
+                id={`${suggestionsListboxId}-option-${index}`}
                 type="button"
                 role="option"
                 aria-selected={index === highlightIdx}

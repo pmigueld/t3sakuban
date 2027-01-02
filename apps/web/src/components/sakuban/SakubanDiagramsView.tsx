@@ -224,6 +224,10 @@ function DiagramSession({
   const [source, setSource] = useState({ hash: active?.hash ?? null, nonce: 0 });
   const [url, setUrl] = useState<string | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const [canvasLoad, setCanvasLoad] = useState<{
+    readonly key: string;
+    readonly status: "ready" | "error";
+  } | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [isCreating, setIsCreating] = useState(false);
   const [newName, setNewName] = useState("");
@@ -359,7 +363,15 @@ function DiagramSession({
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Intercept browser Save while the canvas is mounted and pause pending autosave timers on exit.
   useEffect(() => {
     function keydown(event: KeyboardEvent) {
-      if (!path || !(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== "s") return;
+      if (
+        !path ||
+        !(event.metaKey || event.ctrlKey) ||
+        event.shiftKey ||
+        event.altKey ||
+        event.key.toLowerCase() !== "s"
+      ) {
+        return;
+      }
       event.preventDefault();
       event.stopPropagation();
       void controller.flush();
@@ -456,18 +468,27 @@ function DiagramSession({
   const key = `${environmentId}:${projectId}:${path}:${source.nonce}`;
   const items =
     path && !active ? [...diagrams, { path, name, width: null, height: null }] : diagrams;
+  const canvasStatus = !source.hash
+    ? "ready"
+    : canvasLoad?.key === key
+      ? canvasLoad.status
+      : "loading";
   const status: SakubanArtifactSaveStatus =
     source.hash && !url
       ? loadError || !readable
         ? "error"
         : "loading"
-      : saving
-        ? "saving"
-        : session.kind === "conflict"
-          ? "conflict"
-          : session.kind === "clean" && session.savedHash
-            ? "clean"
-            : "dirty";
+      : canvasStatus === "error"
+        ? "error"
+        : canvasStatus === "loading"
+          ? "loading"
+          : saving
+            ? "saving"
+            : session.kind === "conflict"
+              ? "conflict"
+              : session.kind === "clean" && session.savedHash
+                ? "clean"
+                : "dirty";
   const loading = (
     <div className="flex h-full flex-col">
       <SakubanArtifactLoading label={gt`Loading diagram…`} />
@@ -543,6 +564,14 @@ function DiagramSession({
               title={name}
               displayPath={relativePath}
               status={status}
+              backToCard={
+                !railOpen && returnToSectionRef
+                  ? {
+                      onNavigate: () => onNavigateToSection(returnToSectionRef),
+                      disabled: deleting,
+                    }
+                  : undefined
+              }
               actions={
                 <>
                   {canWrite && (
@@ -657,6 +686,7 @@ function DiagramSession({
                     theme={resolvedTheme}
                     readOnly={!canWrite || deleting}
                     canvasRef={canvas}
+                    onLoadStatusChange={(nextStatus) => setCanvasLoad({ key, status: nextStatus })}
                     onReady={(value) =>
                       controller.dispatch({
                         type: "REMOTE_SYNC",

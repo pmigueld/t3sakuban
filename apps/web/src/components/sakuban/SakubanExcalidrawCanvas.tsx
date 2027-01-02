@@ -44,6 +44,7 @@ export interface SakubanExcalidrawCanvasProps {
   readonly canvasRef?: Ref<SakubanExcalidrawCanvasHandle>;
   readonly onSceneChange?: (sceneVersion: number) => void;
   readonly onReady?: (initialSceneVersion: number) => void;
+  readonly onLoadStatusChange?: (status: "ready" | "error") => void;
 }
 
 async function blobToRawBase64(blob: Blob): Promise<string> {
@@ -114,6 +115,7 @@ export default function SakubanExcalidrawCanvas({
   canvasRef,
   onSceneChange,
   onReady,
+  onLoadStatusChange,
 }: SakubanExcalidrawCanvasProps) {
   const gt = useGT();
   const apiRef = useRef<ExcalidrawApi | null>(null);
@@ -123,6 +125,9 @@ export default function SakubanExcalidrawCanvas({
   const loadedKeyRef = useRef<string | null>(null);
   const notifyReady = useEffectEvent((version: number) => {
     onReady?.(version);
+  });
+  const notifyLoadStatus = useEffectEvent((status: "ready" | "error") => {
+    onLoadStatusChange?.(status);
   });
 
   const [fetchedState, setFetchedState] = useState<LoadState | null>(null);
@@ -134,6 +139,7 @@ export default function SakubanExcalidrawCanvas({
       loadedKeyRef.current = diagramKey;
       lastSceneVersionRef.current = 0;
       lastBackgroundRef.current = null;
+      notifyLoadStatus("ready");
       notifyReady(changeRevisionRef.current);
       return;
     }
@@ -152,6 +158,7 @@ export default function SakubanExcalidrawCanvas({
         settled = true;
         loadedKeyRef.current = diagramKey;
         setFetchedState({ status: "readonly-image", key: diagramKey, previewUrl });
+        notifyLoadStatus("ready");
         return;
       }
       if (controller.signal.aborted) return;
@@ -165,6 +172,7 @@ export default function SakubanExcalidrawCanvas({
           key: diagramKey,
           initialData: outcome.initialData,
         });
+        notifyLoadStatus("ready");
         notifyReady(changeRevisionRef.current);
       } else {
         setFetchedState({
@@ -172,6 +180,7 @@ export default function SakubanExcalidrawCanvas({
           key: diagramKey,
           message: outcome.message || gt`Failed to load diagram scene.`,
         });
+        notifyLoadStatus("error");
       }
     });
 

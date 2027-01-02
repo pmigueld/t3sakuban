@@ -3,7 +3,7 @@ import { AlertTriangleIcon, ArrowLeftIcon, CheckIcon, CopyIcon, PlusIcon } from 
 import type { ReactNode } from "react";
 
 import { FileExplorerPane } from "~/components/files/FileExplorerPane";
-import { Alert, AlertAction, AlertDescription } from "~/components/ui/alert";
+import { Alert, AlertDescription } from "~/components/ui/alert";
 import { Badge } from "~/components/ui/badge";
 import { Button } from "~/components/ui/button";
 import {
@@ -277,17 +277,36 @@ export function SakubanArtifactHeader({
   title,
   displayPath,
   status,
+  backToCard,
   actions,
 }: {
   readonly icon: ReactNode;
   readonly title: string;
   readonly displayPath: string;
   readonly status: SakubanArtifactSaveStatus;
+  readonly backToCard?:
+    | {
+        readonly onNavigate: () => void;
+        readonly disabled?: boolean | undefined;
+      }
+    | undefined;
   readonly actions?: ReactNode;
 }) {
   return (
     <div className="flex min-h-12 shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border/60 bg-background px-3 py-1.5">
       <div className="flex min-w-0 items-center gap-2">
+        {backToCard ? (
+          <Button
+            type="button"
+            variant="ghost"
+            size="xs"
+            disabled={backToCard.disabled}
+            onClick={backToCard.onNavigate}
+          >
+            <ArrowLeftIcon />
+            <T>Back to card</T>
+          </Button>
+        ) : null}
         <span className="shrink-0 text-muted-foreground [&_svg]:size-4">{icon}</span>
         <div className="min-w-0">
           <div className="flex items-center gap-2">
@@ -323,23 +342,27 @@ export function SakubanArtifactConflictBanner({
     <div className="shrink-0 border-b border-border/60 bg-background px-3 py-2">
       <Alert size="compact" variant="warning">
         <AlertTriangleIcon />
-        <AlertDescription>{message}</AlertDescription>
-        <AlertAction>
-          <Button type="button" variant="outline" size="xs" onClick={onReload}>
-            <T>Reload from disk</T>
-          </Button>
-          {canWrite ? (
-            <Button
-              type="button"
-              variant="destructive-outline"
-              size="xs"
-              disabled={overwriteDisabled}
-              onClick={onOverwrite}
-            >
-              <T>Overwrite with mine</T>
-            </Button>
-          ) : null}
-        </AlertAction>
+        <AlertDescription>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="min-w-0 wrap-anywhere">{message}</span>
+            <div className="flex flex-wrap items-center gap-1.5">
+              <Button type="button" variant="outline" size="xs" onClick={onReload}>
+                <T>Reload from disk</T>
+              </Button>
+              {canWrite ? (
+                <Button
+                  type="button"
+                  variant="destructive-outline"
+                  size="xs"
+                  disabled={overwriteDisabled}
+                  onClick={onOverwrite}
+                >
+                  <T>Overwrite with mine</T>
+                </Button>
+              ) : null}
+            </div>
+          </div>
+        </AlertDescription>
       </Alert>
     </div>
   );
@@ -351,7 +374,7 @@ export function SakubanArtifactLoading({ label }: { readonly label: string }) {
       role="status"
       className="flex min-h-0 flex-1 flex-col items-center justify-center gap-2 p-6 text-xs text-muted-foreground"
     >
-      <Spinner size="md" tone="muted" />
+      <Spinner size="md" tone="muted" role="presentation" aria-hidden="true" />
       <span>{label}</span>
     </div>
   );
